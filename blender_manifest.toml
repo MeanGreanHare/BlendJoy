@@ -1,0 +1,32 @@
+schema_version = "1.0.0"
+
+id = "blendjoy"
+version = "0.1.0"
+name = "BlendJoy"
+tagline = "Map joystick axes, buttons and hats to drivers"
+maintainer = "Critter Smoothie <you@example.com>"
+type = "add-on"
+
+blender_version_min = "5.0.0"
+license = ["SPDX:GPL-3.0-or-later"]
+platforms = ["windows-x64", "linux-x64"]
+
+# One wheel per platform. Match the cpXY tag to Blender's Python (check in
+# Blender's Python console:  import sys; print(sys.version)
+#   3.11 -> cp311, 3.13 -> cp313).
+# Use the EXACT filenames that `pip download` produces. Build per-platform
+# packages with:
+#   blender --command extension build --split-platforms
+wheels = [
+  "./wheels/pygame-2.6.1-cp313-cp313-win_amd64.whl",
+  "./wheels/pygame-2.6.1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+]
+
+[build]
+# Keep repo-only files out of the extension package.
+paths_exclude_pattern = [
+  "__pycache__/",
+  "/.git/",
+  "/.gitignore",
+  "/*.zip",
+]

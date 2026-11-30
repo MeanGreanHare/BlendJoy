@@ -1,0 +1,74 @@
+# BlendJoy
+
+Map joystick, gamepad, wheel and throttle inputs to Blender drivers, so you can animate and control properties live with a physical controller.
+
+BlendJoy is a Blender 5.x extension for Windows and Linux. It reads controllers through [pygame](https://www.pygame.org/) (SDL2) and publishes each input as a value that ordinary Blender drivers can read. No scripting or "Auto Run Python Scripts" is needed.
+
+> Status: early release (0.1.0). Expect rough edges, and please report what you find.
+
+## Features
+
+- **Axes, buttons and hats** mapped to any property that can have a driver.
+- **Right-click to drive:** right-click a property, choose *Drive with New Joystick Input*, move a control, done. Vector properties get a driver only on the component you clicked.
+- **Learn mode** detects whichever axis or button you move.
+- **Per-mapping tuning:** dead zone, invert, full or half axis range, smoothing, output range, and momentary or toggle buttons.
+- **Banks:** a button switches the same physical axes between different sets of mappings, with optional jump prevention.
+- **Controller profiles:** save and load a mapping set for each controller, with optional auto-load when the controller connects.
+- **Live monitor** of every axis, button and hat.
+- **Performance stats** to see whether the plugin or Blender is the bottleneck.
+
+See [`BlendJoy_Guide.txt`](BlendJoy_Guide.txt) for the full user guide.
+
+## Requirements
+
+- Blender 5.0 or newer
+- Windows (x64) or Linux (x64)
+- pygame, available to Blender's Python (see below)
+- A controller supported by SDL2
+
+## Installation
+
+1. Get pygame into Blender, using either method:
+   - **Bundled wheel:** download the pygame wheel for your Blender's Python version and platform into `wheels/`, and make sure the file names match the `wheels` list in `blender_manifest.toml`. Check Blender's Python with `import sys; print(sys.version)` (Python 3.13 uses the `cp313` wheels).
+   - **Install into Blender's Python:** in Blender's Python Console:
+
+     ```python
+     import subprocess, sys, bpy
+     target = bpy.utils.user_resource('SCRIPTS', path="modules", create=True)
+     subprocess.check_call([sys.executable, "-m", "ensurepip"])
+     subprocess.check_call([sys.executable, "-m", "pip", "install",
+                            "pygame", "--target", target])
+     ```
+
+     then restart Blender. If you use this method, remove the `wheels` entry from `blender_manifest.toml`.
+2. Build the extension from this folder:
+
+   ```
+   blender --command extension build
+   ```
+
+   Or simply zip the folder contents.
+3. In Blender: **Preferences > Get Extensions > Install from Disk**, and choose the zip.
+
+On Linux, Blender needs read access to `/dev/input/*`. If no devices appear, add your user to the `input` group or add a udev rule. Flatpak and Snap builds usually block device access.
+
+## Quick start
+
+1. Open **Properties > Scene > BlendJoy** and tick the header checkbox.
+2. Right-click any property and choose **Drive with New Joystick Input**.
+3. Move an axis or press a button on your controller.
+
+## Contributing and bug reports
+
+Issues and pull requests are welcome. When reporting a problem, please include your Blender version, operating system, controller model, and any messages from Blender's terminal.
+
+## License
+
+BlendJoy is licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`). See [`LICENSE`](LICENSE).
+
+BlendJoy uses third-party software that is not part of this repository:
+
+- **pygame** is licensed under the LGPL 2.1.
+- **SDL2**, which is bundled inside pygame's wheels, is licensed under the zlib license.
+
+If you redistribute pygame wheels together with BlendJoy, include their license notices.

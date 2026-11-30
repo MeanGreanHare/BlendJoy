@@ -1,0 +1,355 @@
+BLENDJOY - USER GUIDE
+=====================
+
+BlendJoy lets you map the axes, buttons and hats of a joystick,
+gamepad, wheel or throttle to Blender drivers, so you can animate and
+control properties live with a physical controller.
+
+Requires Blender 5.x. Works on Windows and Linux. Joystick input is read
+through pygame (SDL2), which must be available to Blender (see the
+Installation section).
+
+
+-------------------------------------------------------------------------
+1. HOW IT WORKS
+-------------------------------------------------------------------------
+
+Blender has no built-in joystick input, so the plugin polls the controller
+itself and publishes each reading as a "mapping". A mapping is one input
+(for example "axis 0") with its settings (dead zone, range, invert, ...).
+
+Each mapping's output value lives on a small Text datablock named
+"BlendJoy" (kept alive with a fake user). Drivers on your
+properties read that value. Do not delete that datablock.
+
+The plugin's panel is at:
+
+    Properties editor > Scene tab > BlendJoy
+
+The checkbox in the panel header turns polling on and off. When polling is
+off, the plugin does no work, and SDL is released after about 10 seconds.
+
+
+-------------------------------------------------------------------------
+2. INSTALLATION
+-------------------------------------------------------------------------
+
+1. Zip the "blendjoy" folder (it must contain __init__.py and
+   blender_manifest.toml).
+2. In Blender: Preferences > Get Extensions > Install from Disk, and pick
+   the zip.
+3. Make pygame available to Blender. Either:
+   a) Put the matching pygame wheel (.whl) in the extension's "wheels"
+      folder and list its exact file name in blender_manifest.toml, or
+   b) Install it into Blender's Python from the Scripting workspace's
+      Python Console:
+
+        import subprocess, sys, bpy
+        target = bpy.utils.user_resource('SCRIPTS', path="modules", create=True)
+        subprocess.check_call([sys.executable, "-m", "ensurepip"])
+        subprocess.check_call([sys.executable, "-m", "pip", "install",
+                               "pygame", "--target", target])
+
+      then restart Blender.
+
+The wheel's Python tag must match Blender's Python (for example cp313 for
+Python 3.13). Check with:  import sys; print(sys.version)
+
+LINUX: Blender must be able to read /dev/input/*. On most desktops this
+works already. If no devices appear, add your user to the "input" group
+(log out and back in) or add a udev rule. Flatpak and Snap builds of
+Blender usually block device access; use the tarball from blender.org or
+grant device access.
+
+
+-------------------------------------------------------------------------
+3. QUICK START (THE FASTEST WAY TO DRIVE A PROPERTY)
+-------------------------------------------------------------------------
+
+1. Open the BlendJoy panel and tick the header checkbox. Your
+   controllers are listed under "Devices". Use the refresh button to
+   rescan if one is missing.
+2. Right-click any property (location, a shape key, a light's power...)
+   and choose "Drive with New Joystick Input".
+3. The plugin creates a mapping and a driver, and starts listening.
+   Move an axis or press a button on the controller. That input is
+   assigned automatically.
+4. Move the stick. The property follows.
+
+To drive several properties from the same input, select the mapping in the
+list, then right-click each other property and choose
+"Drive with Joystick: <mapping name>".
+
+Notes:
+- For vector properties (such as Location), the driver is created only
+  for the component you right-clicked (for example only Z). To drive X, Y
+  and Z, right-click each one. Properties that are a whole array and
+  cannot be split by component (such as a color swatch) get a driver on
+  every channel.
+- If the property already had a driver, it is replaced.
+- Rotation properties work in radians, so set Output Min/Max accordingly
+  (for example -1.5708 to 1.5708 for plus and minus 90 degrees).
+
+
+-------------------------------------------------------------------------
+4. MAPPING SETTINGS
+-------------------------------------------------------------------------
+
+Add a mapping with the + button under the list, remove it with -. Select
+a mapping in the list to edit it. The list shows its name, source and
+current output value. Mappings in an inactive bank are greyed out.
+
+  Learn Input     Move an axis or press a button, and the mapping takes
+                  it. Click again to cancel.
+  Device          Which controller (see the Devices list for numbers).
+  Source          Axis, Button, Hat X or Hat Y.
+  Index           Which axis, button or hat on that device.
+  Bank            Which bank the mapping belongs to (see Banks below).
+                  0 = active in every bank.
+
+Axes and hats:
+  Dead Zone       Input within this distance of centre counts as zero.
+                  The rest of the travel is rescaled so there is no jump.
+  Range           Full (-1..1): the whole axis.
+                  Positive half: only the + side, giving 0..1.
+                  Negative half: only the - side, giving 0..1.
+                  Use a half range for triggers or throttles that rest at
+                  one end.
+Buttons:
+  Mode            Momentary: on while held.
+                  Toggle: each press flips between on and off.
+All sources:
+  Invert          Flips the direction.
+  Smoothing       Exponential smoothing of the output. Higher is smoother
+                  but laggier. It depends on the poll rate.
+  Output Min/Max  The value the mapping produces at each end of its range.
+
+Defaults: axes and hats output -1 to 1, so a centred stick gives 0.
+Buttons output 0 to 1. Changing a mapping's source between button and
+axis/hat moves the range to the new default, unless you have already
+changed the range yourself.
+
+The panel also shows the live raw input and the output value of the
+selected mapping.
+
+Renaming a mapping is safe: drivers created by the plugin (and manual
+drivers using the exact path) are updated to the new name. Names are kept
+unique, and quote characters are removed.
+
+
+-------------------------------------------------------------------------
+5. DRIVERS
+-------------------------------------------------------------------------
+
+The right-click menu creates a ready-made driver (type "Sum Values" with a
+single variable named "joy"). No scripting or Auto Run Python is needed.
+
+To build a driver by hand, add a driver to a property and set the
+variable to Single Property:
+
+    Prop (ID type):  Text      (not Object)
+    Prop (name):     BlendJoy
+    Path:            ["Input"]
+
+Replace Input with the exact mapping name, keeping the quotes. The copy
+button next to the path in the panel copies the correct string. Then set
+the driver type to Sum Values or Averaged Value to pass the value straight
+through. You can also use a Scripted Expression such as "joy * 2".
+
+Drivers made by older versions of the plugin (which pointed at the Scene)
+are converted automatically the first time the new version runs. Save the
+file afterwards.
+
+The plugin was previously named "Joystick Drivers", and its data source
+was called "JoystickDrivers". When you open an older file, that data
+source is renamed to "BlendJoy" automatically and existing drivers keep
+working. Uninstall the old "Joystick Drivers" extension first, because the
+two cannot run at the same time. Profiles saved by the old version are
+kept in the old extension's data folder. To reuse them, copy the .json
+files from the old profiles folder into the new one (Open Profiles Folder
+shows the new location).
+
+
+-------------------------------------------------------------------------
+6. GLOBAL SETTINGS
+-------------------------------------------------------------------------
+
+  Poll Rate (Hz)       How often the controller is read (10-240,
+                       default 60). Lower it if Blender feels heavy.
+  Min Change           Ignore output changes smaller than this fraction
+                       of a mapping's range (default 0.0005). Raising it
+                       reduces jitter and redraw work.
+  Force Full Update    Fallback only. Also re-evaluates the whole scene
+                       on every change. Turn it on only if drivers stop
+                       updating, as it is slow.
+
+Settings are stored per scene.
+
+
+-------------------------------------------------------------------------
+7. BANKS (SWITCHING WHAT THE SAME CONTROLS DO)
+-------------------------------------------------------------------------
+
+Banks let a button make the same physical axes control different
+properties. For example, axes 0-3 move the camera in bank 1 and a light
+in bank 2.
+
+Set up:
+1. Open the Banks section. Set "Banks" to the number you need.
+2. Give each mapping a Bank number in its settings. Mappings with
+   Bank 0 work in every bank.
+3. Click + next to Bank Switch Buttons and press the joystick button you
+   want to use. It is learned automatically. Use Learn to re-assign it
+   and X to remove it.
+4. Choose its mode:
+     Select Bank      Pressing it switches to the Target Bank.
+     Hold for Bank    The Target Bank is active only while the button is
+                      held; releasing returns to the previous bank.
+     Next Bank        Each press moves to the next bank, wrapping around.
+     Previous Bank    Each press moves to the previous bank, wrapping.
+
+The row of numbered buttons in the Banks section shows the active bank
+and lets you click to switch it. The main panel shows "Active bank: N of
+M". You can learn and edit mappings in any bank, whichever is active.
+
+Behavior:
+- A mapping in an inactive bank holds its last value. It does not reset.
+- Avoid Jumps (off by default): after switching into a bank, its axis
+  mappings stay frozen until the input reaches or crosses the value they
+  were holding. This stops properties snapping to wherever the stick is.
+  The mapping seems unresponsive until you move the stick to that value.
+- The press that learns a switch button does not also trigger it.
+
+
+-------------------------------------------------------------------------
+8. CONTROLLER PROFILES
+-------------------------------------------------------------------------
+
+A profile saves all the mappings that use one controller, plus that
+controller's bank switch buttons and bank count. Profiles are JSON files
+in your Blender user data, so they work in every project and can be
+shared.
+
+Open the Controller Profiles section:
+
+  Controller        Which connected controller to save from or load onto.
+  Profile           Choose a saved profile. By default only profiles made
+                    for the selected controller are listed. Tick "Show
+                    Profiles for All Controllers" to remove the filter.
+  Load (import)     Apply the profile to the selected controller.
+  Pin               Mark the profile to load automatically (see below).
+  Trash             Delete the profile file.
+  Save As + export  Type a name (blank uses the controller's name) and
+                    click the export icon. You can keep several profiles
+                    per controller.
+  Open Profiles Folder   Opens the folder in your file manager.
+
+Loading:
+- Mappings with the same name are updated in place, so existing drivers
+  keep working. Missing mappings are created.
+- A profile saved on another controller still loads, with a warning.
+- Because drivers point at mapping names and not at physical inputs, you
+  can load a different controller's profile (or one made on another
+  operating system, where axis numbers differ) and the same drivers
+  follow the new controller's inputs.
+- Loading replaces that controller's bank switch buttons with the saved
+  ones, if the profile contains any.
+- Loading also turns polling on.
+
+Auto-load:
+1. Select a profile and click the pin icon so it stays pressed. It is
+   marked "(auto)" in the list. Each controller can have one.
+2. Tick "Auto-Load Profile on Connect" in the scene.
+From then on, that profile is applied whenever the controller is
+detected: plugging it in, enabling polling, or opening a file with polling
+on. Matching is by the controller's GUID, so it follows the physical
+model.
+Auto-load overwrites same-named mappings, so re-save the profile after any
+changes you want to keep. If you have two identical controllers, only the
+first gets the profile.
+
+
+-------------------------------------------------------------------------
+9. LIVE MONITOR
+-------------------------------------------------------------------------
+
+Shows every axis, the pressed buttons and the hat positions of each
+connected controller in real time, which is useful for finding which input
+is which. The checkbox in its header turns the live updating on and off.
+Switching it off stops the continuous redraws, which helps performance.
+Collapsing the section only hides it.
+
+
+-------------------------------------------------------------------------
+10. PERFORMANCE STATS (DIAGNOSTICS)
+-------------------------------------------------------------------------
+
+A collapsed section at the bottom. Tick its header checkbox to see:
+
+  Poll loop         How long the plugin takes per tick (normally well
+                    under 1 ms).
+  Timer cadence     How often ticks were wanted versus how often they
+                    actually ran. If actual is much slower than wanted,
+                    Blender is busy elsewhere.
+  Activity          Ticks, value writes and viewport redraws per second.
+  Drawing           Viewport redraws per second, and how long the
+                    plugin's panel code takes to draw.
+  Verdict           One line saying whether the plugin or Blender is the
+                    bottleneck.
+
+"Update Method" is a diagnostic switch for how changes are pushed to
+Blender. Leave it on "Tag + Redraw" unless you are troubleshooting. The
+"Redraw Only" option deliberately does not update drivers.
+
+
+-------------------------------------------------------------------------
+11. TROUBLESHOOTING
+-------------------------------------------------------------------------
+
+"pygame could not be imported"
+    Install pygame as described in Installation and restart Blender.
+
+No devices detected
+    Tick the header checkbox, then press the rescan button. On Linux,
+    check read access to /dev/input/* (the panel shows a hint).
+
+Drivers stop reacting
+    Turn on Force Full Update (slow). If that fixes it, tell the author.
+    Also make sure the driver's variable is Text > BlendJoy and
+    that its path matches the mapping name exactly.
+
+Viewport stutters or lags when a driver is active
+    The plugin itself is very light. Heavy slowdowns have been caused by
+    other add-ons and extensions that run code on every redraw, or that
+    raise errors repeatedly. Start Blender from a terminal and watch for
+    the same error message repeating while you move the stick. Turn off
+    or uninstall the add-on named in the traceback (BlenderKit and a
+    Modifier Tools extension that is not compatible with Blender 5.x
+    caused exactly this). The Performance Stats section shows whether
+    the plugin or Blender is using the time. Lowering Poll Rate, raising
+    Min Change and switching off the Live Monitor also help.
+
+Axis or button numbers differ between Windows and Linux
+    The two systems number inputs differently. Use Learn Input, or load a
+    profile made on that system.
+
+A trigger rests at -1 instead of 0
+    Many gamepads do this. Set the mapping's Range to Positive half (or
+    Negative half) to get 0..1.
+
+A mapping from a saved profile or old file has the wrong range
+    Mappings keep the range they were saved with. Edit Output Min/Max, or
+    recreate the mapping to get the current defaults.
+
+
+-------------------------------------------------------------------------
+12. GOOD TO KNOW
+-------------------------------------------------------------------------
+
+- Mapping values live in the "BlendJoy" Text datablock. Deleting
+  it removes the values drivers read.
+- Mapping settings, banks and bank switch buttons are saved in the .blend
+  file. Profiles are saved separately in your user data.
+- Polling only runs while the header checkbox is on.
+- The plugin's data lives on the scene, so each scene can have its own
+  mappings and banks.

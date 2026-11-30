@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Built extension packages
+*.zip
+
+# pygame wheels are downloaded separately (see README); do not commit them
+wheels/*.whl
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
