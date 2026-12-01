@@ -5,6 +5,7 @@ Map joystick, gamepad, wheel and throttle inputs to Blender drivers, so you can 
 BlendJoy is a Blender 5.x extension for Windows and Linux. It reads controllers through [pygame-ce](https://pypi.org/project/pygame-ce/) (the maintained fork of pygame, SDL2) and publishes each input as a value that ordinary Blender drivers can read. No scripting or "Auto Run Python Scripts" is needed.
 
 > Status: early release (0.1.0). Expect rough edges, and please report what you find.
+> This was developed using Claude AI.
 
 ## Features
 
