@@ -108,13 +108,17 @@ a mapping in the list to edit it, and use the up and down arrows to move
 it within the list. The list shows each mapping's name, source
 and current output value. Mappings in an inactive bank are greyed out.
 
+  Source          Axis, Button, Hat X, Hat Y, Wave Generator (see section
+                  4A) or Multi-Source (see section 4C). This dropdown is
+                  at the top of the settings, above Learn Input.
   Learn Input     Move an axis or press a button, and the mapping takes
                   it. Click again to cancel. For a wave generator it
                   learns the start/stop button (and switches Run from
                   Always to While Button Held first, if needed).
+                  Analog triggers that also click a button are picked up
+                  as axes: a button press waits about 0.3 s in case an
+                  axis moves too, so button learning has a short delay.
   Device          Which controller (see the Devices list for numbers).
-  Source          Axis, Button, Hat X, Hat Y or Wave Generator (see
-                  section 4A).
   Index           Which axis, button or hat on that device.
   Bank            Which bank the mapping belongs to (see Banks below).
                   0 = active in every bank.
@@ -250,6 +254,106 @@ in profiles.
 
 
 -------------------------------------------------------------------------
+4B. ADVANCED INPUT (PAIRING TWO INPUTS)
+-------------------------------------------------------------------------
+
+Tick "Advanced Input" (under Bank) on any axis, button or hat mapping to
+combine it with a second input. The two can be any mix: axis and axis,
+button and axis, hat and button, and so on. (It is not available for the
+Wave Generator.)
+
+The settings that appear:
+
+  Combine     How the two inputs (A = the main input, B = the second)
+              become one value:
+                Average   (A + B) / 2
+                Add       A + B
+                Subtract  A - B
+                Multiply  A x B
+                Lower     the smaller of A and B
+                Higher    the larger of A and B
+  With        The type of the second input (Axis, Button, Hat X, Hat Y).
+  Device,     Which control the second input is. The small round button
+  Index       next to them is Learn: click it, then move the axis or press
+              the button you want.
+
+How the values are combined:
+- Axes and hats count as -1 to 1, and buttons as 0 (up) or 1 (pressed).
+- The result is limited to -1 to 1, then goes through the mapping's normal
+  settings (dead zone, range, curve, invert, smoothing and so on).
+- The mapping behaves as an axis if either input is an axis; otherwise as
+  a hat if either is a hat; if both are buttons it behaves as a button
+  (counted as pressed above 0.5). The settings shown change to match, and
+  the output range moves to the new default (-1 to 1 for axes and hats, 0
+  to 1 for buttons) unless you had set your own.
+- If the second input's device is not connected, the mapping holds its
+  last value.
+
+Ideas:
+- Average two sticks (or two pedals) into one control.
+- Multiply an axis by a button: the axis only works while the button is
+  held (a dead-man switch).
+- Add two axes for coarse plus fine control, or Subtract two triggers to
+  make one -1 to 1 control from two 0 to 1 pedals.
+- Two buttons with Lower act as "both pressed"; with Higher, "either".
+
+Profiles save the pair. If both inputs are on the controller the profile
+is saved for, the second input follows the controller when you load the
+profile on another one; if the second input is on a different controller,
+its device number is kept as saved.
+
+-------------------------------------------------------------------------
+4C. MULTI-SOURCE (TWO COMPLETE INPUTS, COMBINED)
+-------------------------------------------------------------------------
+
+Set Source to "Multi-Source" to build one mapping from two inputs that
+are read at the same moment. Unlike Advanced Input (section 4B), where the
+second input is only a simple partner, each half of a Multi-Source mapping
+has all the settings of a normal mapping.
+
+The panel shows two columns side by side:
+
+  Source A / Source B   The type of each half: Axis, Button, Hat X, Hat Y
+                        or Wave Generator. (Multi-Source is not offered
+                        here.) Each column has its own Learn Input button.
+  Settings              Device, Index, dead zone, range, curve, invert,
+                        smoothing or transition, button mode, wave
+                        settings, Output Min/Max and Degrees: whatever
+                        that type of input normally has, set separately
+                        for A and for B.
+
+Above the columns:
+
+  Combine               How the two finished values are put together:
+                        Average, Add, Subtract, Multiply, Lower (the
+                        smaller) or Higher (the larger).
+  Bank                  As for any mapping.
+
+How it works: each half goes through its own settings, ending in a value
+in its own Output Min..Max range (in radians if its Degrees box is
+ticked). Then Combine is applied to the two values, and the result is the
+mapping's output. The result is not limited to -1..1, so the two halves
+can have different ranges. The line under the columns shows the current
+value of A and of B.
+
+Ideas:
+- Coarse plus fine control: A is an axis from 0 to 10, B is another axis
+  from 0 to 0.5, Combine = Add.
+- A button that gates an axis: A = axis, B = button (0 to 1), Combine =
+  Multiply.
+- A wave generator added to a stick for a wobble around the stick position.
+- Two sticks averaged, each with its own dead zone and curve.
+
+Notes:
+- If one half's controller is not connected, that half keeps its last
+  value (the mapping produces nothing until both halves have had a value).
+- Bank-switch "pickup" does not apply to Multi-Source mappings.
+- Profiles save both halves. A half on the controller the profile is saved
+  for follows that controller when you load it on another; a half on a
+  different controller keeps its saved device number. The mapping is saved
+  in the profile of each controller it uses.
+
+-------------------------------------------------------------------------
 5. DRIVERS
 -------------------------------------------------------------------------
 
@@ -356,6 +460,28 @@ Action buttons
                  for the next pose). 0 stays on the frame.
     Mute         Each press toggles "Mute Drivers", so one button can
                  switch between live control and playing back keys.
+                 Recording while playing: with "Long Press Records"
+                 ticked (the default for new Key Buttons), the button
+                 tells a short press from a long one:
+                   Short press  keys the values now (as above). It
+                                happens when you release the button.
+                   Long press   (held for "Long Press", default 0.5 s)
+                                turns recording on, and a second long
+                                press turns it off. The button on the
+                                panel does the same. While recording is
+                                on, nothing is keyed until you play the
+                                timeline; keys are placed only while it
+                                plays, and only for values that changed.
+                 Settings for recording:
+                   Min Change   A value is keyed only if it differs from
+                                its last keyed value by more than this
+                                (in the property's own units, so radians
+                                for rotations). 0 keys any change.
+                   Interval     Look for changes only every this many
+                                frames (1 = every frame).
+                 The first frame checked after recording starts keys every
+                 driven value once, to record the starting pose. Recording
+                 stops if you mute the drivers or remove the action.
     Jump +/-     Moves the current frame by "Frames" on each press. Use a
                  negative number to go backwards. "Repeat While Held"
                  keeps jumping while the input is held (after a short
