@@ -9,11 +9,15 @@ Drivers are plain Single-Property drivers pointing at that value, so no
 Python scripting / auto-run is needed.
 """
 
+import ast
 import json
 import math
 import os
+import random
 import re
+import subprocess
 import sys
+import threading
 import time
 
 import bpy
@@ -39,6 +43,13 @@ _rt = {
     "err": "",           # last error message for the UI
     "toggle": {},        # (scene, mapping) -> bool
     "last_btn": {},      # (scene, mapping) -> bool
+    "pg_missing": False, # pygame import failed: offer the install button
+    "install": {"state": "idle", "msg": ""},   # idle/running/done/error
+    "step": {},          # (scene, mapping) -> current Increment value
+    "pulse": {},         # (scene, mapping) -> {"phase", "t0"} for Momentary
+    "act_last": {},      # (scene, action index) -> was pressed
+    "act_next": {},      # (scene, action index) -> time of next auto-repeat
+    "act_msg": "",       # last action result, shown in the Actions panel
     "raw": {},           # (scene, mapping) -> processed raw input for UI
     "base": {},          # (scene, mapping) -> learn baseline snapshot
     "last_redraw": 0.0,
@@ -54,6 +65,8 @@ _rt = {
     "sw_last": {},       # (scene, switch index) -> button was down
     "sw_prev": {},       # (scene, switch index) -> bank before a hold
     "pickup": {},        # (scene, mapping) -> last diff while waiting
+    "wave": {},          # (scene, mapping) -> wave generator state
+    "ramp": {},          # (scene, mapping) -> timed transition state
 }
 
 _renaming = False
@@ -79,11 +92,62 @@ def _load_pygame():
     except Exception as e:  # noqa: BLE001
         _rt["err"] = (
             "pygame could not be imported (%s). Bundle the wheel in the "
-            "extension or install pygame into Blender's Python." % e
+            "extension or install pygame-ce into Blender's Python." % e
         )
+        _rt["pg_missing"] = True
         return None
     _rt["pg"] = pygame
+    _rt["pg_missing"] = False
     return pygame
+
+
+def _modules_dir():
+    return bpy.utils.user_resource("SCRIPTS", path="modules", create=True)
+
+
+def _install_worker(target):
+    """Runs on a background thread: pip install pygame-ce into `target`.
+    Only touches _rt["install"], which the main thread polls."""
+    st = _rt["install"]
+    try:
+        subprocess.run([sys.executable, "-m", "ensurepip"],
+                       capture_output=True, text=True, timeout=180)
+        r = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--upgrade",
+             "--no-input", "--disable-pip-version-check",
+             "--only-binary=:all:", "--target", target, "pygame-ce"],
+            capture_output=True, text=True, timeout=600)
+        if r.returncode == 0:
+            st["state"], st["msg"] = "done", ""
+        else:
+            tail = (r.stderr or r.stdout or "pip failed").strip().splitlines()
+            st["state"] = "error"
+            st["msg"] = tail[-1][:200] if tail else "pip failed"
+    except Exception as e:  # noqa: BLE001
+        st["state"], st["msg"] = "error", str(e)[:200]
+
+
+def _install_poll():
+    """Main-thread timer: wait for the worker, then try the import."""
+    st = _rt["install"]
+    if st["state"] == "running":
+        return 0.5
+    if st["state"] == "done":
+        target = _modules_dir()
+        if target not in sys.path:
+            sys.path.append(target)
+        import importlib
+        importlib.invalidate_caches()
+        _rt["err"] = ""
+        if _load_pygame() is None:
+            st["state"] = "error"
+            st["msg"] = "Installed, but restart Blender to finish."
+    _redraw_viewports()
+    for win in bpy.context.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type == "PROPERTIES":
+                area.tag_redraw()
+    return None
 
 
 def _init():
@@ -158,6 +222,13 @@ def _snapshot():
 
 def _learn(m, key):
     """Detect which input the user is moving/pressing and assign it."""
+    if m.source == "WAVE":
+        # A wave generator only needs its start/stop button.
+        found = _detect_button(key)
+        if found is not None:
+            m.device, m.index = found
+            m.learning = False
+        return
     snap = _snapshot()
     base = _rt["base"].get(key)
     if base is None:
@@ -211,38 +282,298 @@ def _read(m):
         return None
 
 
-def _process(m, key, min_change, carrier):
-    r = _read(m)
-    if r is None:
-        return
-    v, analog = r
-    _rt["raw"][key] = v
+# --------------------------------------------------------------------------
+# Curves, timed ramps and the wave generator
+# --------------------------------------------------------------------------
 
-    if analog:
-        dz = m.deadzone
-        a = abs(v)
-        v = 0.0 if a <= dz else math.copysign((a - dz) / (1.0 - dz), v)
-        if m.invert:
-            v = -v
-        if m.axis_range == "FULL":
-            t = (v + 1.0) * 0.5
-        elif m.axis_range == "POSITIVE":
-            t = max(0.0, v)
-        else:  # NEGATIVE
-            t = max(0.0, -v)
+def _ease(kind, p):
+    """Easing function: maps progress 0..1 to eased progress."""
+    p = 0.0 if p < 0.0 else 1.0 if p > 1.0 else p
+    if kind == "EASE_IN":
+        return p * p
+    if kind == "EASE_OUT":
+        return 1.0 - (1.0 - p) * (1.0 - p)
+    if kind == "EASE_IN_OUT":
+        return p * p * (3.0 - 2.0 * p)
+    if kind == "SINE":
+        return 0.5 - 0.5 * math.cos(math.pi * p)
+    if kind == "EXPO":
+        return 1.0 if p >= 1.0 else 1.0 - 2.0 ** (-10.0 * p)
+    if kind == "BACK":                     # slight overshoot, then settles
+        c1 = 1.70158
+        q = p - 1.0
+        return 1.0 + (c1 + 1.0) * q * q * q + c1 * q * q
+    return p
+
+
+def _curve_value(kind, strength, a):
+    """Response curve for the magnitude a (0..1) of an analog input."""
+    a = 0.0 if a < 0.0 else 1.0 if a > 1.0 else a
+    s = max(1.0, strength)
+    if kind == "SLOW_START":
+        return a ** s
+    if kind == "FAST_START":
+        return a ** (1.0 / s)
+    if kind == "S_CURVE":
+        if a <= 0.0 or a >= 1.0:
+            return a
+        x = a ** s
+        return x / (x + (1.0 - a) ** s)
+    return a
+
+
+def _wave_value(shape, p, duty, rnd):
+    """One waveform sample in -1..1 for phase p in 0..1."""
+    if shape == "SINE":
+        return math.sin(2.0 * math.pi * p)
+    if shape == "TRIANGLE":
+        return 1.0 - 4.0 * abs(((p + 0.25) % 1.0) - 0.5)
+    if shape == "SQUARE":
+        return 1.0 if p < duty else -1.0
+    if shape == "SAW":
+        return 2.0 * p - 1.0
+    return rnd                              # RANDOM: sample and hold
+
+
+def _wave_state(key, now):
+    st = _rt["wave"].get(key)
+    if st is None:
+        st = {"phase": 0.0, "last": now, "btn": False, "on": False,
+              "running": False, "finishing": False, "w": None,
+              "rnd": random.uniform(-1.0, 1.0)}
+        _rt["wave"][key] = st
+    return st
+
+
+def _mapping_norm(scene_name, name, self_name, carrier):
+    """Another mapping's output as a 0..1 position within its own range.
+    Returns 1.0 when no mapping is chosen or it cannot be found."""
+    if not name or name == self_name:
+        return 1.0
+    sc = bpy.data.scenes.get(scene_name)
+    other = sc.joydriver.mappings.get(name) if sc is not None else None
+    if other is None:
+        return 1.0
+    val = _rt["out"].get((scene_name, name))
+    if val is None:
+        try:
+            val = float(carrier.get(name, other.value))
+        except (TypeError, ValueError):
+            val = other.value
+    k = _out_scale(other)
+    lo, hi = other.out_min * k, other.out_max * k
+    span = hi - lo
+    if abs(span) < 1e-9:
+        return 1.0
+    return max(0.0, min(1.0, (val - lo) / span))
+
+
+def _wave_t(m, key, now, carrier):
+    """Wave generator output as a 0..1 position within the output range, or
+    None to leave the current value untouched (Hold Value while stopped)."""
+    st = _wave_state(key, now)
+    dt = max(0.0, min(0.25, now - st["last"]))
+    st["last"] = now
+
+    if m.wave_gate == "ALWAYS":
+        run = True
     else:
-        pressed = v > 0.5
-        if m.button_mode == "TOGGLE":
-            last = _rt["last_btn"].get(key, False)
-            if pressed and not last:
-                _rt["toggle"][key] = not _rt["toggle"].get(key, False)
-            _rt["last_btn"][key] = pressed
-            on = _rt["toggle"].get(key, False)
+        j = _rt["joys"].get(m.device)
+        try:
+            down = bool(j.get_button(m.index)) if j else False
+        except Exception:  # noqa: BLE001
+            down = False
+        if m.wave_gate == "TOGGLE":
+            if down and not st["btn"]:
+                st["on"] = not st["on"]
+            run = st["on"]
         else:
-            on = pressed
-        if m.invert:
-            on = not on
-        t = 1.0 if on else 0.0
+            run = down
+        st["btn"] = down
+
+    if run:
+        st["finishing"] = False             # pressing again cancels a finish
+        if not st["running"]:
+            st["running"] = True
+            st["w"] = None
+            if m.wave_stop != "HOLD":       # Hold Value resumes where it paused
+                st["phase"] = 0.0
+                st["rnd"] = random.uniform(-1.0, 1.0)
+    elif st["running"] and m.wave_stop == "FINISH":
+        st["finishing"] = True              # keep going until the rest value
+    else:
+        st["running"] = False
+        st["finishing"] = False
+        st["w"] = None
+        return None if m.wave_stop == "HOLD" else 0.5
+
+    scene = key[0]
+    freq = (max(0.0, m.wave_freq) *
+            _mapping_norm(scene, m.wave_freq_src, m.name, carrier))
+    amp = (max(0.0, m.wave_amp) *
+           _mapping_norm(scene, m.wave_amp_src, m.name, carrier))
+    wrapped = False
+    st["phase"] += freq * dt
+    if st["phase"] >= 1.0:
+        st["phase"] %= 1.0
+        st["rnd"] = random.uniform(-1.0, 1.0)
+        wrapped = True
+    p = (st["phase"] + m.wave_phase) % 1.0
+    w = _wave_value(m.wave_shape, p, m.wave_duty, st["rnd"])
+
+    if st["finishing"]:
+        prev = st["w"]
+        if m.wave_shape == "RANDOM":
+            done = wrapped                  # a held value ends with its step
+        else:                               # the wave reached the middle
+            done = prev is not None and (
+                prev == 0.0 or w == 0.0 or (prev < 0.0) != (w < 0.0))
+        if done:
+            st["running"] = False
+            st["finishing"] = False
+            st["w"] = None
+            return 0.5
+    st["w"] = w
+    return 0.5 + 0.5 * w * min(1.0, amp)
+
+
+def _timed_target(m, key, cur, goal, span, now):
+    """Fixed-duration transition toward `goal` (buttons and hats)."""
+    st = _rt["ramp"].get(key)
+    if st is None:                          # first reading: no ramp
+        _rt["ramp"][key] = {"goal": goal, "start": goal, "t0": now, "dur": 0.0}
+        return goal
+    if abs(goal - st["goal"]) > 1e-9:       # new target: start a transition
+        dur = m.rise_time if goal > cur else m.fall_time
+        # Keep the speed constant when reversing part-way through.
+        dur *= min(1.0, abs(goal - cur) / max(abs(span), 1e-9))
+        st["goal"], st["start"], st["t0"], st["dur"] = goal, cur, now, dur
+    if st["dur"] <= 0.0:
+        return goal
+    p = (now - st["t0"]) / st["dur"]
+    if p >= 1.0:
+        return goal
+    return st["start"] + (goal - st["start"]) * _ease(m.ramp_curve, p)
+
+
+def _detect_button(key):
+    """Return (device, button) for the next button press, else None.
+    The first call for a key records the baseline."""
+    snap = _snapshot()
+    base = _rt["base"].get(key)
+    if base is None:
+        _rt["base"][key] = snap
+        return None
+    for i, (_axes, buttons, _hats) in snap.items():
+        b = base.get(i)
+        if b is None:
+            continue
+        for k, v in enumerate(buttons):
+            was = b[1][k] if k < len(b[1]) else 0
+            if v and not was:
+                _rt["base"].pop(key, None)
+                return i, k
+    return None
+
+
+def _pulse_t(m, key, pressed, now, min_change, carrier):
+    """Momentary button: a press sends the output to the maximum; once it
+    has arrived and the Hold Time has passed it returns to the minimum.
+    Returns the 0..1 position to aim for."""
+    st = _rt["pulse"].setdefault(key, {"phase": "idle", "t0": 0.0})
+    last = _rt["last_btn"].get(key, False)
+    _rt["last_btn"][key] = pressed
+    if pressed and not last:
+        st["phase"] = "up"                  # a new press restarts the pulse
+    if st["phase"] == "up":
+        cur = _rt["out"].get(key)
+        if cur is None:
+            try:
+                cur = float(carrier.get(m.name, m.value))
+            except (TypeError, ValueError):
+                cur = m.value
+        k = _out_scale(m)
+        hi = m.out_max * k
+        eps = max(1e-6, abs((m.out_max - m.out_min) * k) * min_change)
+        if abs(hi - cur) <= eps:
+            st["phase"], st["t0"] = "hold", now
+    if st["phase"] == "hold" and now - st["t0"] >= m.pulse_hold:
+        st["phase"] = "idle"
+    return 1.0 if st["phase"] in ("up", "hold") else 0.0
+
+
+def _step_next(val, step, limit):
+    """Next value for an Increment button: add the step, stop at the limit,
+    and return to zero on the press after the limit has been reached."""
+    eps = 1e-9 * max(1.0, abs(limit))
+    at_limit = (val >= limit - eps) if limit >= 0 else (val <= limit + eps)
+    if at_limit or abs(step) < 1e-12:
+        return 0.0
+    new = val + step
+    if (limit >= 0 and new > limit) or (limit < 0 and new < limit):
+        new = limit
+    return new
+
+
+def _process(m, key, min_change, carrier):
+    now = time.perf_counter()
+    wave = m.source == "WAVE"
+    step_goal = None                        # set by Increment buttons
+    if wave:
+        analog = False
+        t = _wave_t(m, key, now, carrier)
+        if t is None:
+            return False                    # held: nothing to write
+        _rt["raw"][key] = t * 2.0 - 1.0
+    else:
+        r = _read(m)
+        if r is None:
+            return
+        v, analog = r
+        _rt["raw"][key] = v
+
+        if analog:
+            dz = m.deadzone
+            a = abs(v)
+            v = 0.0 if a <= dz else math.copysign((a - dz) / (1.0 - dz), v)
+            if m.invert:
+                v = -v
+            if m.curve != "LINEAR":
+                v = math.copysign(
+                    _curve_value(m.curve, m.curve_strength, abs(v)), v)
+            if m.axis_range == "FULL":
+                t = (v + 1.0) * 0.5
+            elif m.axis_range == "POSITIVE":
+                t = max(0.0, v)
+            else:  # NEGATIVE
+                t = max(0.0, -v)
+        else:
+            pressed = v > 0.5
+            if m.button_mode == "STEP":
+                last = _rt["last_btn"].get(key, False)
+                _rt["last_btn"][key] = pressed
+                val = _rt["step"].get(key, 0.0)
+                if pressed and not last:
+                    val = _step_next(val, m.step_amount, m.step_limit)
+                    _rt["step"][key] = val
+                step_goal = val * _out_scale(m)
+                t = 0.5
+                on = False
+            elif m.button_mode == "PULSE":
+                t = _pulse_t(m, key, pressed, now, min_change, carrier)
+                on = False
+            elif m.button_mode == "TOGGLE":
+                last = _rt["last_btn"].get(key, False)
+                if pressed and not last:
+                    _rt["toggle"][key] = not _rt["toggle"].get(key, False)
+                _rt["last_btn"][key] = pressed
+                on = _rt["toggle"].get(key, False)
+            else:
+                on = pressed
+            if m.invert and step_goal is None and m.button_mode != "PULSE":
+                on = not on
+            if step_goal is None and m.button_mode != "PULSE":
+                t = 1.0 if on else 0.0
 
     cur = _rt["out"].get(key)
     if cur is None:
@@ -250,8 +581,12 @@ def _process(m, key, min_change, carrier):
             cur = float(carrier.get(m.name, m.value))
         except (TypeError, ValueError):
             cur = m.value
-    span = m.out_max - m.out_min
-    goal = m.out_min + t * span
+    k = _out_scale(m)
+    span = (m.out_max - m.out_min) * k
+    goal = m.out_min * k + t * span
+    if step_goal is not None:
+        goal = step_goal
+        span = abs(m.step_limit) * k
 
     # Avoid jumps after a bank switch: stay frozen until the input reaches
     # (or crosses) the value the mapping was holding.
@@ -265,13 +600,18 @@ def _process(m, key, min_change, carrier):
             _rt["pickup"][key] = diff
             return False
 
-    target = goal
-    if m.smoothing > 0.0:
-        target = cur + (goal - cur) * (1.0 - m.smoothing)
+    if wave:
+        target = goal                       # the wave is its own shape
+    elif m.source != "AXIS" and m.transition == "TIMED":
+        target = _timed_target(m, key, cur, goal, span, now)
+    else:
+        target = goal
+        if m.smoothing > 0.0:
+            target = cur + (goal - cur) * (1.0 - m.smoothing)
 
     # Skip changes too small to see (stick jitter, tail of a smoothing curve).
     eps = max(1e-6, abs(span) * min_change)
-    at_end = t <= 0.0 or t >= 1.0
+    at_end = step_goal is not None or t <= 0.0 or t >= 1.0
     if at_end and abs(goal - target) <= eps:
         target = goal          # land exactly on the end of the range
     threshold = 1e-9 if (at_end and target == goal) else eps
@@ -359,24 +699,256 @@ def _process_switches(sc):
 
 def _learn_switch(sw, key, scene_name, idx):
     """Assign the next pressed button to a bank switch."""
+    found = _detect_button(key)
+    if found is not None:
+        sw.device, sw.button = found
+        sw.learning = False
+        # The press that taught us must not also fire the switch.
+        _rt["sw_last"][(scene_name, idx)] = True
+
+
+# --------------------------------------------------------------------------
+# Actions: keyframe the driven values, jump frames
+# --------------------------------------------------------------------------
+
+def _detect_input(key):
+    """Return (device, input kind, index) for the next button press or hat
+    direction, else None. The first call for a key records the baseline."""
     snap = _snapshot()
     base = _rt["base"].get(key)
     if base is None:
         _rt["base"][key] = snap
-        return
-    for i, (_axes, buttons, _hats) in snap.items():
+        return None
+    for i, (_axes, buttons, hats) in snap.items():
         b = base.get(i)
         if b is None:
             continue
         for k, v in enumerate(buttons):
             was = b[1][k] if k < len(b[1]) else 0
             if v and not was:
-                sw.device, sw.button = i, k
-                sw.learning = False
-                # The press that taught us must not also fire the switch.
-                _rt["sw_last"][(scene_name, idx)] = True
                 _rt["base"].pop(key, None)
-                return
+                return i, "BUTTON", k
+        for k, h in enumerate(hats):
+            was = b[2][k] if k < len(b[2]) else (0, 0)
+            for axis, val, kind in ((0, 1, "HAT_RIGHT"), (0, -1, "HAT_LEFT"),
+                                    (1, 1, "HAT_UP"), (1, -1, "HAT_DOWN")):
+                if h[axis] == val and was[axis] != val:
+                    _rt["base"].pop(key, None)
+                    return i, kind, k
+    return None
+
+
+def _action_down(a):
+    j = _rt["joys"].get(a.device)
+    if j is None:
+        return None
+    try:
+        if a.input == "BUTTON":
+            return bool(j.get_button(a.index))
+        h = j.get_hat(a.index)
+    except Exception:  # noqa: BLE001
+        return None
+    return {"HAT_UP": h[1] > 0, "HAT_DOWN": h[1] < 0,
+            "HAT_LEFT": h[0] < 0, "HAT_RIGHT": h[0] > 0}[a.input]
+
+
+def _anim_data(idb):
+    """The datablock's animation data, or None (also for types that have
+    no such property, or where reading it fails)."""
+    try:
+        return idb.animation_data
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _iter_ids():
+    """Every datablock that can carry drivers (and the node trees embedded
+    in materials, worlds, lights and scenes)."""
+    for prop in bpy.data.bl_rna.properties:
+        if prop.type != "COLLECTION":
+            continue
+        try:
+            coll = getattr(bpy.data, prop.identifier)
+        except Exception:  # noqa: BLE001
+            continue
+        for idb in coll:
+            if getattr(idb, "library", None) is not None:
+                continue                      # linked: cannot be keyed
+            if _anim_data(idb) is not None:
+                yield idb
+            nt = getattr(idb, "node_tree", None)
+            if nt is not None and _anim_data(nt) is not None:
+                yield nt
+
+
+def _find_driven(carrier):
+    """(datablock, driver F-curve) for every driver that reads BlendJoy."""
+    found = []
+    for idb in _iter_ids():
+        ad = _anim_data(idb)
+        if ad is None:
+            continue
+        for fc in ad.drivers:
+            hit = False
+            for var in fc.driver.variables:
+                for t in var.targets:
+                    if t.id is not None and t.id == carrier:
+                        hit = True
+            if hit:
+                found.append((idb, fc))
+    return found
+
+
+_PATH_ATTR = re.compile(r'^(.*?)\.?([A-Za-z_]\w*)$')
+_PATH_ITEM = re.compile(r'^(.*?)\[("(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|\d+)\]$')
+
+
+def _path_target(idb, path):
+    """Resolve a data path to (owner, kind, name): kind "attr" for an RNA
+    property, "item" for a custom property or indexed item."""
+    m = _PATH_ITEM.match(path)
+    if m:
+        owner_path, raw = m.group(1), m.group(2)
+        try:
+            name = ast.literal_eval(raw)
+        except Exception:  # noqa: BLE001
+            return None
+        kind = "item"
+    else:
+        m = _PATH_ATTR.match(path)
+        if not m:
+            return None
+        owner_path, name, kind = m.group(1), m.group(2), "attr"
+    owner = idb.path_resolve(owner_path) if owner_path else idb
+    return owner, kind, name
+
+
+def _path_get(idb, path, index):
+    owner, kind, name = _path_target(idb, path)
+    val = getattr(owner, name) if kind == "attr" else owner[name]
+    if isinstance(val, (str, bytes)) or not hasattr(val, "__len__"):
+        return val
+    return val[index]
+
+
+def _path_set(idb, path, index, value):
+    owner, kind, name = _path_target(idb, path)
+    cur = getattr(owner, name) if kind == "attr" else owner[name]
+    if isinstance(cur, (str, bytes)) or not hasattr(cur, "__len__"):
+        if kind == "attr":
+            setattr(owner, name, value)
+        else:
+            owner[name] = value
+    else:
+        cur[index] = value            # writes through to the property
+
+
+def _driven_value(idb, fc, depsgraph):
+    """The value the driver is producing right now, read from the evaluated
+    copy of the datablock (the original keeps its stored, un-driven value)."""
+    try:
+        ev = idb.evaluated_get(depsgraph)
+        return float(_path_get(ev, fc.data_path, fc.array_index))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _key_one(idb, fc, frame, depsgraph=None):
+    path, idx = fc.data_path, fc.array_index
+    # Drivers only change the evaluated copy, so a plain keyframe would
+    # record the stored value. Put the driven value on the original first.
+    if depsgraph is not None:
+        val = _driven_value(idb, fc, depsgraph)
+        if val is not None:
+            try:
+                _path_set(idb, path, idx, val)
+            except Exception:  # noqa: BLE001
+                pass
+    try:
+        if idb.keyframe_insert(data_path=path, index=idx, frame=frame):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    # Some builds refuse to key a driven property. Mute the driver for the
+    # instant of the insert (the property already holds the value).
+    was = fc.mute
+    fc.mute = True
+    try:
+        return bool(idb.keyframe_insert(data_path=path, index=idx,
+                                        frame=frame))
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        fc.mute = was
+
+
+def _key_driven(sc):
+    """Insert a keyframe at the current frame for every property that a
+    BlendJoy driver controls. Returns (keyed, failed)."""
+    if sc.joydriver.drivers_muted:
+        _rt["act_msg"] = "Drivers are muted: unmute them to key their values"
+        return 0, 0
+    try:
+        depsgraph = bpy.context.evaluated_depsgraph_get()  # brings it up to date
+    except Exception:  # noqa: BLE001
+        depsgraph = None
+    frame = sc.frame_current
+    keyed = failed = 0
+    for idb, fc in _find_driven(_carrier()):
+        if _key_one(idb, fc, frame, depsgraph):
+            keyed += 1
+        else:
+            failed += 1
+    if keyed or failed:
+        _rt["act_msg"] = "Frame %d: keyed %d value(s)%s" % (
+            frame, keyed, ", %d failed" % failed if failed else "")
+    else:
+        _rt["act_msg"] = ("No properties are driven by BlendJoy yet "
+                          "(right-click a property > Drive with Joystick)")
+    return keyed, failed
+
+
+def _run_action(sc, a):
+    if a.kind == "MUTE":
+        sc.joydriver.drivers_muted = not sc.joydriver.drivers_muted
+    elif a.kind == "KEY":
+        _key_driven(sc)
+        if a.advance:
+            sc.frame_set(sc.frame_current + a.advance)
+    else:
+        if a.frames:
+            sc.frame_set(sc.frame_current + a.frames)
+        _rt["act_msg"] = "Frame %d" % sc.frame_current
+    _redraw_ui()
+
+
+def _process_actions(sc):
+    s = sc.joydriver
+    now = time.monotonic()
+    for i, a in enumerate(s.actions):
+        if a.learning:
+            continue
+        key = (sc.name, i)
+        down = _action_down(a)
+        if down is None:
+            continue
+        was = _rt["act_last"].get(key, False)
+        _rt["act_last"][key] = down
+        if down and not was:
+            _run_action(sc, a)
+            _rt["act_next"][key] = now + 0.4        # delay before repeating
+        elif down and a.repeat and a.kind == "STEP":
+            if now >= _rt["act_next"].get(key, now + 1.0):
+                _run_action(sc, a)
+                _rt["act_next"][key] = now + 0.1
+
+
+def _learn_action(a, key, scene_name, idx):
+    found = _detect_input(key)
+    if found is not None:
+        a.device, a.input, a.index = found
+        a.learning = False
+        _rt["act_last"][(scene_name, idx)] = True   # taught, not fired
 
 
 _draw_handles = []
@@ -399,6 +971,7 @@ def _tick_impl():
     if not _rt["migrated"]:
         _rt["migrated"] = True
         _migrate_legacy_drivers()
+        _migrate_wave_gate()
 
     scenes = [sc for sc in bpy.data.scenes if sc.joydriver.enabled]
     if not scenes:
@@ -439,6 +1012,12 @@ def _tick_impl():
                 learning_keys.add(skey)
                 _learn_switch(sw, skey, sc.name, i)
         _process_switches(sc)
+        for i, a in enumerate(sj.actions):
+            if a.learning:
+                akey = ("act:" + sc.name, str(i))
+                learning_keys.add(akey)
+                _learn_action(a, akey, sc.name, i)
+        _process_actions(sc)
         for m in sj.mappings:
             key = (sc.name, m.name)
             if m.learning:
@@ -446,6 +1025,9 @@ def _tick_impl():
                 _learn(m, key)
                 if m.learning:
                     continue
+                if m.source == "WAVE":
+                    # The press that taught us must not also fire the gate.
+                    _wave_state(key, time.perf_counter())["btn"] = True
             if m.name not in carrier:
                 carrier[m.name] = _rt["out"].get(key, m.value)
             if m.bank and m.bank != sj.active_bank:
@@ -623,6 +1205,28 @@ def _rewrite_driver_paths(scene, old, new):
                         t.data_path = ln
 
 
+def _migrate_wave_gate():
+    """An earlier build kept a wave's gate button in separate properties.
+    It now uses the mapping's Device and Index; carry the old values over."""
+    old_keys = ("wave_gate_device", "wave_gate_button", "wave_gate_learning")
+    for sc in bpy.data.scenes:
+        try:
+            for m in sc.joydriver.mappings:
+                keys = set(m.keys())
+                if not keys.intersection(old_keys):
+                    continue
+                if m.source == "WAVE":
+                    if "wave_gate_button" in keys:
+                        m.index = int(m["wave_gate_button"])
+                    if "wave_gate_device" in keys:
+                        m.device = int(m["wave_gate_device"])
+                for k in old_keys:
+                    if k in keys:
+                        del m[k]
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _migrate_legacy_drivers():
     """Re-point drivers made by earlier versions (Scene target) at the
     carrier Text. Returns the number of variables converted."""
@@ -690,7 +1294,28 @@ def _name_update(self, context):
 # Default output range per source type. Axes and hats are centred (-1..1,
 # resting at 0); buttons are on/off (0..1).
 _DEFAULT_RANGE = {"AXIS": (-1.0, 1.0), "HAT_X": (-1.0, 1.0),
-                  "HAT_Y": (-1.0, 1.0), "BUTTON": (0.0, 1.0)}
+                  "HAT_Y": (-1.0, 1.0), "WAVE": (-1.0, 1.0),
+                  "BUTTON": (0.0, 1.0)}
+
+
+def _out_scale(m):
+    """Multiplier from the Output Min/Max units to the value drivers get.
+    Blender rotations are radians, so degrees are converted on output."""
+    return math.pi / 180.0 if m.out_degrees else 1.0
+
+
+def _default_range(source, degrees):
+    lo, hi = _DEFAULT_RANGE[source]
+    return (lo * 90.0, hi * 90.0) if degrees else (lo, hi)
+
+
+def _degrees_update(self, context):
+    """Switching units: a range still at the default for the old unit moves
+    to the default for the new one (-1..1 <-> -90..90). A custom range keeps
+    its numbers, now read in the new unit."""
+    deg = self.out_degrees
+    if (self.out_min, self.out_max) == _default_range(self.source, not deg):
+        self.out_min, self.out_max = _default_range(self.source, deg)
 
 
 def _source_update(self, context):
@@ -699,8 +1324,10 @@ def _source_update(self, context):
     type's default. A range the user customised is left alone."""
     old, new = self.prev_source, self.source
     if old != new:
-        if (self.out_min, self.out_max) == _DEFAULT_RANGE.get(old):
-            self.out_min, self.out_max = _DEFAULT_RANGE[new]
+        if (self.out_min, self.out_max) == _default_range(
+                old, self.out_degrees):
+            self.out_min, self.out_max = _default_range(
+                new, self.out_degrees)
         self.prev_source = new
 
 
@@ -723,6 +1350,8 @@ class JOYDRIVER_Mapping(PropertyGroup):
             ("BUTTON", "Button", "Digital button"),
             ("HAT_X", "Hat X", "POV hat, horizontal"),
             ("HAT_Y", "Hat Y", "POV hat, vertical"),
+            ("WAVE", "Wave Generator",
+             "Generate a repeating waveform instead of reading an input"),
         ],
         default="AXIS",
         update=_source_update,
@@ -744,17 +1373,153 @@ class JOYDRIVER_Mapping(PropertyGroup):
     button_mode: EnumProperty(
         name="Mode",
         items=[
-            ("MOMENTARY", "Momentary", "On while held"),
+            # The id MOMENTARY is kept for the "on while held" behavior so
+            # saved scenes and profiles keep working; only its label changed.
+            ("MOMENTARY", "Hold", "On while held"),
+            ("PULSE", "Momentary",
+             "Pressing goes to the maximum, then returns to the minimum "
+             "by itself"),
             ("TOGGLE", "Toggle", "Each press flips on/off"),
+            ("STEP", "Increment",
+             "Each press adds the Step to the output until the Limit is "
+             "reached; the next press returns it to zero"),
         ],
         default="MOMENTARY",
     )
+    pulse_hold: FloatProperty(
+        name="Hold Time", default=0.1, min=0.0, soft_max=5.0,
+        subtype="TIME", unit="TIME",
+        description="Seconds to stay at the maximum before returning to "
+                    "the minimum")
+    step_amount: FloatProperty(
+        name="Step", default=0.1,
+        description="Added to the output on each press (degrees if Degrees "
+                    "is on). Use a negative step to count downwards")
+    step_limit: FloatProperty(
+        name="Limit", default=1.0,
+        description="The value at which counting stops. The press after "
+                    "this value is reached returns the output to zero")
     out_min: FloatProperty(name="Output Min", default=-1.0)
     out_max: FloatProperty(name="Output Max", default=1.0)
+    out_degrees: BoolProperty(
+        name="Degrees",
+        description="Read Output Min/Max as degrees. The driver still "
+                    "receives radians, which is what Blender rotations use",
+        default=False, update=_degrees_update)
     smoothing: FloatProperty(
         name="Smoothing", min=0.0, max=0.99, default=0.0, subtype="FACTOR",
         description="Exponential smoothing per poll (depends on poll rate)",
     )
+
+    # Response curve (analog axes)
+    curve: EnumProperty(
+        name="Response Curve",
+        items=[
+            ("LINEAR", "Linear", "Output follows the input directly"),
+            ("SLOW_START", "Slow Start",
+             "Fine control near the centre, speeding up toward the edge"),
+            ("FAST_START", "Fast Start",
+             "Reacts quickly near the centre, flattening toward the edge"),
+            ("S_CURVE", "S-Curve",
+             "Gentle near the centre and the edges, steeper in between"),
+        ],
+        default="LINEAR",
+    )
+    curve_strength: FloatProperty(
+        name="Strength", min=1.0, max=6.0, default=2.0,
+        description="1 = linear; higher values bend the curve more")
+
+    # Transitions (buttons and hats)
+    transition: EnumProperty(
+        name="Transition",
+        items=[
+            ("SMOOTH", "Smoothing",
+             "Exponential smoothing (depends on the poll rate)"),
+            ("TIMED", "Timed Ramp",
+             "Move between values over a fixed time with an easing curve"),
+        ],
+        default="SMOOTH",
+    )
+    rise_time: FloatProperty(
+        name="Rise Time (s)", min=0.0, max=60.0, default=0.25,
+        description="Seconds to move toward a higher value")
+    fall_time: FloatProperty(
+        name="Fall Time (s)", min=0.0, max=60.0, default=0.25,
+        description="Seconds to move toward a lower value")
+    ramp_curve: EnumProperty(
+        name="Ramp Curve",
+        items=[
+            ("LINEAR", "Linear", "Constant speed"),
+            ("EASE_IN", "Ease In", "Starts slowly, ends fast"),
+            ("EASE_OUT", "Ease Out", "Starts fast, ends slowly"),
+            ("EASE_IN_OUT", "Ease In-Out", "Slow at both ends"),
+            ("SINE", "Sine", "Smooth sinusoidal ease in and out"),
+            ("EXPO", "Exponential", "Very fast start, long gentle finish"),
+            ("BACK", "Overshoot", "Overshoots slightly, then settles"),
+        ],
+        default="EASE_IN_OUT",
+    )
+
+    # Wave generator
+    wave_shape: EnumProperty(
+        name="Waveform",
+        items=[
+            ("SINE", "Sine", "Smooth sine wave"),
+            ("TRIANGLE", "Triangle", "Linear rise and fall"),
+            ("SQUARE", "Square", "Jumps between the two extremes"),
+            ("SAW", "Sawtooth", "Rises, then jumps back"),
+            ("RANDOM", "Random", "A new random value every cycle (held)"),
+        ],
+        default="SINE",
+    )
+    wave_freq: FloatProperty(
+        name="Frequency (Hz)", min=0.01, max=100.0, soft_max=20.0,
+        default=1.0,
+        description=("Cycles per second. Frequencies above half the poll "
+                     "rate will not look right"))
+    wave_amp: FloatProperty(
+        name="Amplitude", min=0.0, max=1.0, default=1.0, subtype="FACTOR",
+        description="Fraction of the output range the wave covers")
+    wave_phase: FloatProperty(
+        name="Phase", min=0.0, max=1.0, default=0.0, subtype="FACTOR",
+        description="Start offset, in cycles")
+    wave_duty: FloatProperty(
+        name="Pulse Width", min=0.01, max=0.99, default=0.5,
+        subtype="FACTOR", description="Share of each cycle spent high")
+    wave_gate: EnumProperty(
+        name="Run",
+        items=[
+            ("ALWAYS", "Always", "The wave runs continuously"),
+            ("HOLD", "While Button Held",
+             "The wave runs only while the button is held"),
+            ("TOGGLE", "Toggle with Button",
+             "Each press starts or stops the wave"),
+        ],
+        default="ALWAYS",
+        description="A stopped wave rests at the middle of the output range",
+    )
+    wave_stop: EnumProperty(
+        name="When Stopped",
+        items=[
+            ("REST", "Return to Rest",
+             "Snap back to the middle of the output range"),
+            ("HOLD", "Hold Value",
+             "Stay where it is; the wave resumes from the same point"),
+            ("FINISH", "Continue to Rest",
+             "Keep running until the wave reaches the middle of the range, "
+             "then stop there"),
+        ],
+        default="REST",
+        description="What the wave does when the gate button stops it",
+    )
+    wave_freq_src: StringProperty(
+        name="Frequency Control",
+        description=("Scale the frequency by another mapping's position "
+                     "within its output range (0 to 1)"))
+    wave_amp_src: StringProperty(
+        name="Amplitude Control",
+        description=("Scale the amplitude by another mapping's position "
+                     "within its output range (0 to 1)"))
 
     value: FloatProperty(name="Value", default=0.0, precision=4,
                          description="Last saved output (live value is kept "
@@ -766,9 +1531,23 @@ class JOYDRIVER_Mapping(PropertyGroup):
 # Controller profiles (JSON files in the user's extension data folder)
 # --------------------------------------------------------------------------
 
+_ACTION_FIELDS = ("kind", "input", "index", "frames", "advance", "repeat")
+
 _PROFILE_FIELDS = ("name", "source", "index", "deadzone", "invert",
                    "axis_range", "button_mode", "out_min", "out_max",
-                   "smoothing", "bank")
+                   "out_degrees", "pulse_hold", "step_amount", "step_limit", "smoothing", "bank", "curve", "curve_strength",
+                   "transition", "rise_time", "fall_time", "ramp_curve",
+                   "wave_shape", "wave_freq", "wave_amp", "wave_phase",
+                   "wave_duty", "wave_gate", "wave_stop", "wave_freq_src",
+                   "wave_amp_src")
+
+
+def _belongs_to(m, idx):
+    """Whether mapping m belongs in controller idx's profile. A wave
+    generator belongs to a controller only if a button of it gates the wave."""
+    if m.source == "WAVE":
+        return m.wave_gate != "ALWAYS" and m.device == idx
+    return m.device == idx
 
 _dev_items = []      # kept alive: Blender needs enum item lists to persist
 _profile_items_cache = []
@@ -901,6 +1680,12 @@ def _apply_profile(s, stem, idx):
                 setattr(m, f, entry[f])
             except (TypeError, ValueError):
                 pass
+        if m.source == "WAVE" and "wave_gate_button" in entry:
+            # Profiles from an earlier build kept the gate button separately.
+            try:
+                m.index = int(entry["wave_gate_button"])
+            except (TypeError, ValueError):
+                pass
         m.device = idx
         m.learning = False
 
@@ -924,6 +1709,22 @@ def _apply_profile(s, stem, idx):
             pass
         _rt["sw_last"] = {k: v for k, v in _rt["sw_last"].items()
                           if k[0] != s.id_data.name}
+    if "actions" in data:
+        for k in range(len(s.actions) - 1, -1, -1):
+            if s.actions[k].device == idx:
+                s.actions.remove(k)
+        for entry in data.get("actions", []):
+            if not isinstance(entry, dict):
+                continue
+            a = s.actions.add()
+            a.device = idx
+            for f in _ACTION_FIELDS:
+                if f in entry:
+                    try:
+                        setattr(a, f, entry[f])
+                    except (TypeError, ValueError):
+                        pass
+        _rt["act_last"] = {}
     return data, updated, created
 
 
@@ -999,6 +1800,52 @@ _BANK_MODES = [
 ]
 
 
+def _muted_update(self, context):
+    """Mute or unmute every BlendJoy driver so keyframes can play back."""
+    n = 0
+    for _idb, fc in _find_driven(_carrier()):
+        fc.mute = self.drivers_muted
+        n += 1
+    _rt["act_msg"] = "%s %d driver(s)" % (
+        "Muted" if self.drivers_muted else "Unmuted", n)
+    _redraw_ui()
+
+
+_ACTION_KINDS = [
+    ("KEY", "Keyframe Values",
+     "Insert a keyframe at the current frame for every property driven by "
+     "BlendJoy"),
+    ("STEP", "Jump Frames", "Move the current frame by a set amount"),
+    ("MUTE", "Toggle Drivers",
+     "Switch BlendJoy drivers off (so keyframes play) or back on"),
+]
+_ACTION_INPUTS = [
+    ("BUTTON", "Button", ""),
+    ("HAT_UP", "Hat Up", ""),
+    ("HAT_DOWN", "Hat Down", ""),
+    ("HAT_LEFT", "Hat Left", ""),
+    ("HAT_RIGHT", "Hat Right", ""),
+]
+
+
+class JOYDRIVER_Action(PropertyGroup):
+    kind: EnumProperty(name="Action", items=_ACTION_KINDS, default="KEY")
+    device: IntProperty(name="Device", min=0, default=0)
+    input: EnumProperty(name="Input", items=_ACTION_INPUTS, default="BUTTON")
+    index: IntProperty(name="Index", min=0, default=0,
+                       description="Button number, or hat number")
+    frames: IntProperty(
+        name="Frames", default=10,
+        description="Frames to move on each press. Negative goes backwards")
+    advance: IntProperty(
+        name="Then Jump", default=0,
+        description="Frames to move after keying (0 stays on the frame)")
+    repeat: BoolProperty(
+        name="Repeat While Held", default=False,
+        description="Keep jumping while the input is held down")
+    learning: BoolProperty(name="Learning", default=False)
+
+
 class JOYDRIVER_BankSwitch(PropertyGroup):
     device: IntProperty(name="Device", min=0, default=0)
     button: IntProperty(name="Button", min=0, default=0)
@@ -1051,6 +1898,11 @@ class JOYDRIVER_Settings(PropertyGroup):
         description="How many banks (sets of mappings) are available")
     active_bank: IntProperty(name="Active Bank", default=1, min=1, max=16)
     bank_switches: CollectionProperty(type=JOYDRIVER_BankSwitch)
+    drivers_muted: BoolProperty(
+        name="Mute Drivers", default=False, update=_muted_update,
+        description="Mute every BlendJoy driver. Drivers override "
+                    "keyframes, so mute them to play back what you keyed")
+    actions: CollectionProperty(type=JOYDRIVER_Action)
     pickup: BoolProperty(
         name="Avoid Jumps", default=False,
         description=("After switching banks, a mapping stays frozen until "
@@ -1158,6 +2010,7 @@ def _add_driver(idb, path, prop, scene, mapping_name, index=-1):
     fcurves = [res] if isinstance(res, bpy.types.FCurve) else list(res)
 
     for fc in fcurves:
+        fc.mute = scene.joydriver.drivers_muted
         for mod in list(fc.modifiers):
             fc.modifiers.remove(mod)
         drv = fc.driver
@@ -1175,6 +2028,24 @@ def _add_driver(idb, path, prop, scene, mapping_name, index=-1):
 # --------------------------------------------------------------------------
 # Operators
 # --------------------------------------------------------------------------
+
+class JOYDRIVER_OT_install_pygame(Operator):
+    bl_idname = "joydriver.install_pygame"
+    bl_label = "Install pygame-ce"
+    bl_description = ("Download pygame-ce from PyPI (internet access) and "
+                      "install it into Blender's user modules folder")
+
+    def execute(self, context):
+        st = _rt["install"]
+        if st["state"] == "running":
+            return {"CANCELLED"}
+        st["state"], st["msg"] = "running", ""
+        threading.Thread(target=_install_worker, args=(_modules_dir(),),
+                         daemon=True).start()
+        bpy.app.timers.register(_install_poll, first_interval=0.5)
+        self.report({"INFO"}, "Installing pygame-ce...")
+        return {"FINISHED"}
+
 
 class JOYDRIVER_OT_rescan(Operator):
     bl_idname = "joydriver.rescan"
@@ -1217,6 +2088,36 @@ class JOYDRIVER_OT_mapping_remove(Operator):
         return {"FINISHED"}
 
 
+class JOYDRIVER_OT_mapping_move(Operator):
+    bl_idname = "joydriver.mapping_move"
+    bl_label = "Move Mapping"
+    bl_options = {"REGISTER", "UNDO"}
+
+    direction: EnumProperty(
+        items=[("UP", "Up", ""), ("DOWN", "Down", "")],
+        options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        return ("Move the selected mapping up in the list"
+                if properties.direction == "UP"
+                else "Move the selected mapping down in the list")
+
+    @classmethod
+    def poll(cls, context):
+        return len(context.scene.joydriver.mappings) > 1
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        i = s.active_index
+        j = i - 1 if self.direction == "UP" else i + 1
+        if not (0 <= i < len(s.mappings) and 0 <= j < len(s.mappings)):
+            return {"CANCELLED"}
+        s.mappings.move(i, j)
+        s.active_index = j
+        return {"FINISHED"}
+
+
 class JOYDRIVER_OT_learn(Operator):
     bl_idname = "joydriver.learn"
     bl_label = "Learn"
@@ -1230,6 +2131,10 @@ class JOYDRIVER_OT_learn(Operator):
         s = context.scene.joydriver
         m = s.mappings[s.active_index]
         was = m.learning
+        if not was and m.source == "WAVE" and m.wave_gate == "ALWAYS":
+            # A wave needs a button to learn: make it a button-gated wave.
+            m.wave_gate = "HOLD"
+            self.report({"INFO"}, "Run set to While Button Held")
         for other in s.mappings:
             other.learning = False
         m.learning = not was
@@ -1315,16 +2220,19 @@ class JOYDRIVER_OT_profile_save(Operator):
         cname, guid = _joy_info(idx)
         label = s.profile_name.strip() or cname
         maps = [{f: getattr(m, f) for f in _PROFILE_FIELDS}
-                for m in s.mappings if m.device == idx]
+                for m in s.mappings if _belongs_to(m, idx)]
         if not maps:
             self.report({"ERROR"}, "No mappings use device %d" % idx)
             return {"CANCELLED"}
         switches = [{"button": sw.button, "mode": sw.mode,
                      "target": sw.target}
                     for sw in s.bank_switches if sw.device == idx]
+        acts = [{f: getattr(a, f) for f in _ACTION_FIELDS}
+                for a in s.actions if a.device == idx]
         data = {"version": 1, "label": label, "controller": cname,
                 "guid": guid, "mappings": maps,
-                "bank_switches": switches, "bank_count": s.bank_count}
+                "bank_switches": switches, "bank_count": s.bank_count,
+                "actions": acts}
         stem = _safe_filename(label)
         try:
             with open(os.path.join(_profile_dir(), stem + ".json"), "w",
@@ -1514,6 +2422,81 @@ class JOYDRIVER_OT_bank_switch_learn(Operator):
         return {"FINISHED"}
 
 
+class JOYDRIVER_OT_action_add(Operator):
+    bl_idname = "joydriver.action_add"
+    bl_label = "Add Action"
+    bl_description = "Add an action, then press the button or hat to use"
+    bl_options = {"REGISTER", "UNDO"}
+
+    kind: EnumProperty(items=_ACTION_KINDS, options={"HIDDEN", "SKIP_SAVE"})
+    frames: IntProperty(default=10, options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        a = s.actions.add()
+        a.kind = self.kind
+        a.frames = self.frames
+        for other in s.actions:
+            other.learning = False
+        a.learning = True
+        s.enabled = True
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_action_remove(Operator):
+    bl_idname = "joydriver.action_remove"
+    bl_label = "Remove Action"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        sc = context.scene
+        if 0 <= self.index < len(sc.joydriver.actions):
+            sc.joydriver.actions.remove(self.index)
+        for table in (_rt["act_last"], _rt["act_next"]):
+            for k in [k for k in table if k[0] == sc.name]:
+                del table[k]
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_action_learn(Operator):
+    bl_idname = "joydriver.action_learn"
+    bl_label = "Learn Input"
+    bl_description = "Press a joystick button or hat direction to assign it"
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        if not 0 <= self.index < len(s.actions):
+            return {"CANCELLED"}
+        a = s.actions[self.index]
+        was = a.learning
+        for other in s.actions:
+            other.learning = False
+        for m in s.mappings:
+            m.learning = False
+        a.learning = not was
+        if a.learning:
+            s.enabled = True
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_key_driven(Operator):
+    bl_idname = "joydriver.key_driven"
+    bl_label = "Keyframe Driven Values Now"
+    bl_description = ("Insert a keyframe at the current frame for every "
+                      "property driven by BlendJoy")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        keyed, failed = _key_driven(context.scene)
+        self.report({"WARNING" if failed or not keyed else "INFO"},
+                    _rt["act_msg"])
+        return {"FINISHED"} if keyed else {"CANCELLED"}
+
+
 class JOYDRIVER_OT_profile_open_folder(Operator):
     bl_idname = "joydriver.profile_open_folder"
     bl_label = "Open Profiles Folder"
@@ -1545,7 +2528,8 @@ def _context_menu(self, context):
 # UI
 # --------------------------------------------------------------------------
 
-_SRC_SHORT = {"AXIS": "Axis", "BUTTON": "Btn", "HAT_X": "HatX", "HAT_Y": "HatY"}
+_SRC_SHORT = {"AXIS": "Axis", "BUTTON": "Btn", "HAT_X": "HatX",
+              "HAT_Y": "HatY", "WAVE": "Wave"}
 
 
 class JOYDRIVER_UL_mappings(UIList):
@@ -1558,9 +2542,12 @@ class JOYDRIVER_UL_mappings(UIList):
         if item.learning:
             row.label(text="Listening...", icon="REC")
         else:
-            row.label(text="%sDev%d %s %d" % (
-                "B%d  " % item.bank if item.bank else "",
-                item.device, _SRC_SHORT[item.source], item.index))
+            tag = "B%d  " % item.bank if item.bank else ""
+            if item.source == "WAVE":
+                row.label(text="%sWave %.2f Hz" % (tag, item.wave_freq))
+            else:
+                row.label(text="%sDev%d %s %d" % (
+                    tag, item.device, _SRC_SHORT[item.source], item.index))
         row.label(text="%+.3f" % _out(item.id_data.name, item))
 
 
@@ -1597,6 +2584,17 @@ class JOYDRIVER_PT_main(Panel):
             box = layout.box()
             box.alert = True
             box.label(text=_rt["err"], icon="ERROR")
+            if _rt["pg_missing"] or _rt["install"]["state"] != "idle":
+                ist = _rt["install"]
+                if ist["state"] == "running":
+                    box.label(text="Installing pygame-ce...", icon="TIME")
+                else:
+                    box.operator("joydriver.install_pygame",
+                                 icon="IMPORT")
+                    if ist["state"] == "error":
+                        box.label(text=ist["msg"], icon="ERROR")
+                box.label(text="Downloads pygame-ce from PyPI (needs "
+                               "internet).")
 
         # Devices
         box = layout.box()
@@ -1634,6 +2632,11 @@ class JOYDRIVER_PT_main(Panel):
         col = row.column(align=True)
         col.operator("joydriver.mapping_add", icon="ADD", text="")
         col.operator("joydriver.mapping_remove", icon="REMOVE", text="")
+        col.separator()
+        col.operator("joydriver.mapping_move", icon="TRIA_UP",
+                     text="").direction = "UP"
+        col.operator("joydriver.mapping_move", icon="TRIA_DOWN",
+                     text="").direction = "DOWN"
 
         if not s.mappings:
             layout.label(text="Add a mapping, or right-click a property")
@@ -1649,25 +2652,76 @@ class JOYDRIVER_PT_main(Panel):
                      text="Listening..." if m.learning else "Learn Input",
                      icon="REC", depress=m.learning)
         col = box.column()
-        col.prop(m, "device")
         col.prop(m, "source")
-        col.prop(m, "index")
-        col.prop(m, "bank")
-        col.separator()
-        if m.source == "BUTTON":
-            col.prop(m, "button_mode")
+        if m.source == "WAVE":
+            # Same order as the other sources; Device and Index only matter
+            # when a button starts the wave, so they are greyed otherwise.
+            btn = col.column()
+            btn.active = m.wave_gate != "ALWAYS"
+            btn.prop(m, "device")
+            btn.prop(m, "index")
+            col.prop(m, "bank")
+            col.separator()
+            col.prop(m, "wave_gate")
+            if m.wave_gate != "ALWAYS":
+                col.prop(m, "wave_stop")
+            col.separator()
+            col.prop(m, "wave_shape")
+            col.prop(m, "wave_freq")
+            col.prop(m, "wave_amp")
+            col.prop(m, "wave_phase")
+            if m.wave_shape == "SQUARE":
+                col.prop(m, "wave_duty")
+            col.separator()
+            col.prop_search(m, "wave_freq_src", s, "mappings")
+            col.prop_search(m, "wave_amp_src", s, "mappings")
         else:
-            col.prop(m, "deadzone")
-            col.prop(m, "axis_range")
-        col.prop(m, "invert")
-        col.prop(m, "smoothing")
+            col.prop(m, "device")
+            col.prop(m, "index")
+            col.prop(m, "bank")
+            col.separator()
+            if m.source == "BUTTON":
+                col.prop(m, "button_mode")
+                if m.button_mode == "STEP":
+                    col.prop(m, "step_amount")
+                    col.prop(m, "step_limit")
+                elif m.button_mode == "PULSE":
+                    col.prop(m, "pulse_hold")
+            else:
+                col.prop(m, "deadzone")
+                col.prop(m, "axis_range")
+                if m.source == "AXIS":
+                    col.prop(m, "curve")
+                    if m.curve != "LINEAR":
+                        col.prop(m, "curve_strength")
+            if not (m.source == "BUTTON"
+                    and m.button_mode in {"STEP", "PULSE"}):
+                col.prop(m, "invert")
+            col.separator()
+            if m.source == "AXIS":
+                col.prop(m, "smoothing")
+            else:
+                col.prop(m, "transition")
+                if m.transition == "TIMED":
+                    col.prop(m, "rise_time")
+                    col.prop(m, "fall_time")
+                    col.prop(m, "ramp_curve")
+                else:
+                    col.prop(m, "smoothing")
         col.separator()
-        col.prop(m, "out_min")
-        col.prop(m, "out_max")
+        if not (m.source == "BUTTON" and m.button_mode == "STEP"):
+            col.prop(m, "out_min")
+            col.prop(m, "out_max")
+        col.prop(m, "out_degrees")
         col.separator()
         raw = _rt["raw"].get(key)
         col.label(text="Input: %s" % ("--" if raw is None else "%+.3f" % raw))
-        col.label(text="Output: %+.4f" % _out(sc.name, m))
+        outv = _out(sc.name, m)
+        if m.out_degrees:
+            col.label(text="Output: %+.4f rad (%+.2f\u00b0)"
+                      % (outv, math.degrees(outv)))
+        else:
+            col.label(text="Output: %+.4f" % outv)
 
         box.label(text='Manual driver: ID type Text "%s"' % _CARRIER_NAME)
         row = box.row()
@@ -1726,6 +2780,75 @@ class JOYDRIVER_PT_banks(Panel):
                 col.prop(sw, "target")
 
 
+class JOYDRIVER_PT_actions(Panel):
+    bl_label = "Actions"
+    bl_idname = "JOYDRIVER_PT_actions"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "scene"
+    bl_parent_id = "JOYDRIVER_PT_main"
+    bl_order = 1
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.joydriver
+
+        layout.operator("joydriver.key_driven", icon="KEY_HLT")
+        layout.prop(s, "drivers_muted", toggle=True,
+                    text="Drivers Muted: keyframes play"
+                    if s.drivers_muted else "Mute Drivers (to play keyframes)",
+                    icon="MUTE_IPO_ON" if s.drivers_muted
+                    else "MUTE_IPO_OFF")
+        row = layout.row(align=True)
+        op = row.operator("joydriver.action_add", text="Key Button",
+                          icon="ADD")
+        op.kind = "KEY"
+        op = row.operator("joydriver.action_add", text="Jump +",
+                          icon="FRAME_NEXT")
+        op.kind, op.frames = "STEP", 10
+        op = row.operator("joydriver.action_add", text="Jump -",
+                          icon="FRAME_PREV")
+        op.kind, op.frames = "STEP", -10
+        op = row.operator("joydriver.action_add", text="Mute",
+                          icon="MUTE_IPO_ON")
+        op.kind = "MUTE"
+        if _rt["act_msg"]:
+            layout.label(text=_rt["act_msg"], icon="INFO")
+        if not s.actions:
+            layout.label(text="Add one, then press a button or hat")
+        for i, a in enumerate(s.actions):
+            box = layout.box()
+            row = box.row(align=True)
+            if a.learning:
+                row.label(text="Press a button or hat...", icon="REC")
+            else:
+                what = ("Keyframe values" if a.kind == "KEY"
+                        else "Toggle drivers" if a.kind == "MUTE"
+                        else "Jump %+d frames" % a.frames)
+                row.label(text="%s  (Dev%d %s %d)" % (
+                    what, a.device,
+                    "Btn" if a.input == "BUTTON" else
+                    a.input.replace("_", " ").title(), a.index))
+            op = row.operator("joydriver.action_learn", text="Learn",
+                              depress=a.learning)
+            op.index = i
+            op = row.operator("joydriver.action_remove", text="", icon="X")
+            op.index = i
+            col = box.column()
+            col.prop(a, "kind")
+            col.prop(a, "device")
+            col.prop(a, "input")
+            col.prop(a, "index")
+            if a.kind == "KEY":
+                col.prop(a, "advance")
+            elif a.kind == "STEP":
+                col.prop(a, "frames")
+                col.prop(a, "repeat")
+
+
 class JOYDRIVER_PT_profiles(Panel):
     bl_label = "Controller Profiles"
     bl_idname = "JOYDRIVER_PT_profiles"
@@ -1733,7 +2856,7 @@ class JOYDRIVER_PT_profiles(Panel):
     bl_region_type = "WINDOW"
     bl_context = "scene"
     bl_parent_id = "JOYDRIVER_PT_main"
-    bl_order = 1
+    bl_order = 2
 
     def draw(self, context):
         layout = self.layout
@@ -1766,7 +2889,7 @@ class JOYDRIVER_PT_monitor(Panel):
     bl_region_type = "WINDOW"
     bl_context = "scene"
     bl_parent_id = "JOYDRIVER_PT_main"
-    bl_order = 2
+    bl_order = 3
 
     def draw_header(self, context):
         # Header checkbox: switch off to stop the continuous redraws.
@@ -1804,7 +2927,7 @@ class JOYDRIVER_PT_stats(Panel):
     bl_region_type = "WINDOW"
     bl_context = "scene"
     bl_parent_id = "JOYDRIVER_PT_main"
-    bl_order = 3
+    bl_order = 4
     bl_options = {"DEFAULT_CLOSED"}
 
     def draw_header(self, context):
@@ -1864,10 +2987,13 @@ class JOYDRIVER_PT_stats(Panel):
 _classes = (
     JOYDRIVER_Mapping,
     JOYDRIVER_BankSwitch,
+    JOYDRIVER_Action,
     JOYDRIVER_Settings,
+    JOYDRIVER_OT_install_pygame,
     JOYDRIVER_OT_rescan,
     JOYDRIVER_OT_mapping_add,
     JOYDRIVER_OT_mapping_remove,
+    JOYDRIVER_OT_mapping_move,
     JOYDRIVER_OT_learn,
     JOYDRIVER_OT_copy_path,
     JOYDRIVER_OT_drive_property,
@@ -1880,9 +3006,14 @@ _classes = (
     JOYDRIVER_OT_bank_switch_add,
     JOYDRIVER_OT_bank_switch_remove,
     JOYDRIVER_OT_bank_switch_learn,
+    JOYDRIVER_OT_action_add,
+    JOYDRIVER_OT_action_remove,
+    JOYDRIVER_OT_action_learn,
+    JOYDRIVER_OT_key_driven,
     JOYDRIVER_UL_mappings,
     JOYDRIVER_PT_main,
     JOYDRIVER_PT_banks,
+    JOYDRIVER_PT_actions,
     JOYDRIVER_PT_profiles,
     JOYDRIVER_PT_monitor,
     JOYDRIVER_PT_stats,
@@ -1896,9 +3027,15 @@ def _on_load(*_args):
     _rt["out"] = {}
     _rt["toggle"] = {}
     _rt["last_btn"] = {}
+    _rt["step"] = {}
+    _rt["pulse"] = {}
+    _rt["act_last"] = {}
+    _rt["act_next"] = {}
     _rt["sw_last"] = {}
     _rt["sw_prev"] = {}
     _rt["pickup"] = {}
+    _rt["wave"] = {}
+    _rt["ramp"] = {}
 
 
 def register():

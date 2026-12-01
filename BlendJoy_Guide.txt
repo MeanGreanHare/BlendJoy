@@ -38,19 +38,26 @@ off, the plugin does no work, and SDL is released after about 10 seconds.
    blender_manifest.toml).
 2. In Blender: Preferences > Get Extensions > Install from Disk, and pick
    the zip.
-3. Make pygame available to Blender. Either:
-   a) Put the matching pygame wheel (.whl) in the extension's "wheels"
+3. Make pygame-ce available to Blender (the maintained fork of pygame;
+   it is still imported as "pygame"). Any of:
+   a) Click "Install pygame-ce" in the BlendJoy panel. It appears next to
+      the "pygame could not be imported" message when you tick the header
+      checkbox. It downloads pygame-ce from PyPI (internet needed), installs
+      it into Blender's user modules folder and loads it, usually without
+      a restart. Blender asks for network permission for this.
+   b) Put the matching pygame-ce wheel (.whl) in the extension's "wheels"
       folder and list its exact file name in blender_manifest.toml, or
-   b) Install it into Blender's Python from the Scripting workspace's
+   c) Install it into Blender's Python from the Scripting workspace's
       Python Console:
 
         import subprocess, sys, bpy
         target = bpy.utils.user_resource('SCRIPTS', path="modules", create=True)
         subprocess.check_call([sys.executable, "-m", "ensurepip"])
         subprocess.check_call([sys.executable, "-m", "pip", "install",
-                               "pygame", "--target", target])
+                               "pygame-ce", "--target", target])
 
-      then restart Blender.
+      then restart Blender. Only one of pygame and pygame-ce can be
+      installed: remove the other first if it is present.
 
 The wheel's Python tag must match Blender's Python (for example cp313 for
 Python 3.13). Check with:  import sys; print(sys.version)
@@ -87,22 +94,27 @@ Notes:
   cannot be split by component (such as a color swatch) get a driver on
   every channel.
 - If the property already had a driver, it is replaced.
-- Rotation properties work in radians, so set Output Min/Max accordingly
-  (for example -1.5708 to 1.5708 for plus and minus 90 degrees).
+- Rotation properties work in radians. Either set Output Min/Max in
+  radians (for example -1.5708 to 1.5708), or tick "Degrees" under
+  Output Max and type -90 to 90 instead.
 
 
 -------------------------------------------------------------------------
 4. MAPPING SETTINGS
 -------------------------------------------------------------------------
 
-Add a mapping with the + button under the list, remove it with -. Select
-a mapping in the list to edit it. The list shows its name, source and
-current output value. Mappings in an inactive bank are greyed out.
+Add a mapping with the + button beside the list, remove it with -. Select
+a mapping in the list to edit it, and use the up and down arrows to move
+it within the list. The list shows each mapping's name, source
+and current output value. Mappings in an inactive bank are greyed out.
 
   Learn Input     Move an axis or press a button, and the mapping takes
-                  it. Click again to cancel.
+                  it. Click again to cancel. For a wave generator it
+                  learns the start/stop button (and switches Run from
+                  Always to While Button Held first, if needed).
   Device          Which controller (see the Devices list for numbers).
-  Source          Axis, Button, Hat X or Hat Y.
+  Source          Axis, Button, Hat X, Hat Y or Wave Generator (see
+                  section 4A).
   Index           Which axis, button or hat on that device.
   Bank            Which bank the mapping belongs to (see Banks below).
                   0 = active in every bank.
@@ -115,14 +127,60 @@ Axes and hats:
                   Negative half: only the - side, giving 0..1.
                   Use a half range for triggers or throttles that rest at
                   one end.
+  Response Curve  (axes only) Shapes how the stick maps to the output:
+                    Linear      Output follows the stick directly.
+                    Slow Start  Fine control near the centre, speeding up
+                                toward the edge.
+                    Fast Start  Reacts quickly near the centre, flattening
+                                toward the edge.
+                    S-Curve     Gentle near the centre and the edges,
+                                steeper in between.
+                  Strength sets how pronounced the curve is (1 = linear).
+                  Curves are symmetric, so left and right feel the same.
 Buttons:
-  Mode            Momentary: on while held.
+  Mode            Hold: at the maximum while the button is held, back at
+                  the minimum when it is released.
+                  Momentary: a press sends the output to the maximum, and
+                  it then returns to the minimum by itself, even if the
+                  button is still held. Hold Time is how long it stays at
+                  the maximum first. A new press during the pulse starts
+                  it again. Invert is not used in this mode. Use the
+                  Transition settings (Smoothing, or Timed with Rise and
+                  Fall time) to control how fast it goes up and down.
                   Toggle: each press flips between on and off.
+                  Increment: each press adds Step to the output. When the
+                  output has reached Limit, the next press returns it to
+                  zero and counting starts again. The last step is
+                  trimmed to the Limit (step 40, limit 90 gives 0, 40,
+                  80, 90, 0). A negative Step and Limit count downwards.
+                  Step and Limit use degrees when Degrees is ticked.
+                  Output Min/Max and Invert are not used in this mode.
+                  Smoothing or Timed transitions still apply, so the
+                  output glides to each new value.
 All sources:
   Invert          Flips the direction.
   Smoothing       Exponential smoothing of the output. Higher is smoother
                   but laggier. It depends on the poll rate.
   Output Min/Max  The value the mapping produces at each end of its range.
+  Degrees         Reads Output Min/Max as degrees; the driver still gets
+                  radians, so rotations turn by the angle you typed.
+                  Switching it on moves a default range (-1 to 1) to
+                  -90 to 90 (buttons: 0 to 90). A custom range keeps its
+                  numbers and is simply read in the new unit.
+
+Buttons and hats have a "Transition" choice instead of a plain smoothing
+slider:
+  Smoothing       The exponential smoothing described above.
+  Timed Ramp      Moves between values over a fixed time, using an easing
+                  curve. It follows the clock, so it is not affected by
+                  the poll rate or by Blender running slowly.
+                    Rise Time   Seconds to move toward a higher value.
+                    Fall Time   Seconds to move toward a lower value.
+                    Ramp Curve  Linear, Ease In, Ease Out, Ease In-Out,
+                                Sine, Exponential or Overshoot (goes
+                                slightly past the target, then settles).
+                  If you reverse part-way through a ramp, it turns
+                  around from where it is and keeps the same speed.
 
 Defaults: axes and hats output -1 to 1, so a centred stick gives 0.
 Buttons output 0 to 1. Changing a mapping's source between button and
@@ -135,6 +193,60 @@ selected mapping.
 Renaming a mapping is safe: drivers created by the plugin (and manual
 drivers using the exact path) are updated to the new name. Names are kept
 unique, and quote characters are removed.
+
+
+-------------------------------------------------------------------------
+4A. WAVE GENERATOR
+-------------------------------------------------------------------------
+
+Set a mapping's Source to "Wave Generator" to make it produce a repeating
+waveform instead of reading an input. It feeds drivers exactly like any
+other mapping, so you can wiggle, pulse or sweep a property.
+
+  Run             Always: the wave runs continuously.
+                  While Button Held: it runs only while the button is held.
+                  Toggle with Button: each press starts or stops it.
+                  The button is set with the mapping's Device and Index
+                  fields (shown at the top, as for other sources, and
+                  dimmed while the wave runs always). Click Learn Input
+                  and press the button, or type them in.
+  When Stopped    (shown when Run uses a button) What happens when the
+                  button stops the wave:
+                    Return to Rest    The value snaps back to the middle of
+                                      the output range. Each start begins
+                                      at the start of the cycle.
+                    Hold Value        The value stays exactly where it
+                                      was. Starting again resumes from the
+                                      same point in the wave, so there is
+                                      no jump.
+                    Continue to Rest  The wave keeps running until it next
+                                      reaches the middle of the range,
+                                      then stops there, so nothing snaps.
+                                      Pressing the button again before it
+                                      gets there cancels the stop. (If the
+                                      frequency is scaled down to zero, it
+                                      waits.) Square waves jump straight
+                                      through the middle, and Random waves
+                                      stop at the end of the current step.
+  Waveform        Sine, Triangle, Square, Sawtooth or Random (a new random
+                  value every cycle, held until the next).
+  Frequency (Hz)  Cycles per second. Keep it below half the Poll Rate or
+                  the wave will not look right.
+  Amplitude       How much of the output range the wave covers. The wave
+                  is centred in the middle of the output range.
+  Phase           Start offset, in cycles.
+  Pulse Width     (Square only) Share of each cycle spent high.
+  Frequency Control / Amplitude Control
+                  Optionally choose another mapping to scale the frequency
+                  or the amplitude. The value used is that mapping's
+                  position within its own output range, from 0 to 1. A
+                  centred stick at rest therefore gives 50%; use a mapping
+                  with a Positive half range if you want 0 at rest.
+
+Wave mappings can be given a Bank like any other mapping. In a profile, a
+wave generator is saved with the controller whose button gates it (its
+Device). A wave that always runs belongs to no controller and is not saved
+in profiles.
 
 
 -------------------------------------------------------------------------
@@ -222,6 +334,52 @@ Behavior:
 
 
 -------------------------------------------------------------------------
+7A. ACTIONS (KEYFRAMES AND FRAME JUMPS)
+-------------------------------------------------------------------------
+
+Blender cannot keyframe a driven property with the I key, so BlendJoy
+can do it for you. Open the "Actions" section of the panel.
+
+Keyframe Driven Values Now
+    Inserts a keyframe at the current frame for every property that a
+    BlendJoy driver controls (every driver that reads the "BlendJoy"
+    datablock), using the value it has right now. The result shows under
+    the buttons, for example "Frame 42: keyed 7 value(s)".
+
+Action buttons
+    Click one of the add buttons, then press the joystick button (or hat
+    direction) to use:
+
+    Key Button   Does the same as Keyframe Driven Values Now.
+                 "Then Jump" moves the frame on after keying (for
+                 example 2 keys the values and steps two frames, ready
+                 for the next pose). 0 stays on the frame.
+    Mute         Each press toggles "Mute Drivers", so one button can
+                 switch between live control and playing back keys.
+    Jump +/-     Moves the current frame by "Frames" on each press. Use a
+                 negative number to go backwards. "Repeat While Held"
+                 keeps jumping while the input is held (after a short
+                 delay), which is handy for scrubbing.
+
+    Input can be a button, or a hat direction (Up, Down, Left, Right) of
+    any hat. Use Learn to change it. Each action has its own Device,
+    Input and Index fields, like the other mappings.
+
+Notes
+- Keyframes are written to the properties' normal animation, but a driver
+  overrides keyframes, so while drivers are live the keys do not play.
+  Tick "Mute Drivers" at the top of the Actions section (or use a
+  Mute action button) to switch every BlendJoy driver off so the
+  keyframes play back. Untick it to take live control again. New drivers
+  you create while it is ticked start muted. While drivers are muted,
+  keyframing is refused, because the live value is no longer available.
+- Mappings in an inactive bank are keyed too: their value is whatever
+  they last held.
+- Actions are saved in the .blend file and in controller profiles, like
+  bank switches.
+- Properties from linked (library) files cannot be keyed and are skipped.
+
+-------------------------------------------------------------------------
 8. CONTROLLER PROFILES
 -------------------------------------------------------------------------
 
@@ -307,7 +465,8 @@ Blender. Leave it on "Tag + Redraw" unless you are troubleshooting. The
 -------------------------------------------------------------------------
 
 "pygame could not be imported"
-    Install pygame as described in Installation and restart Blender.
+    Click "Install pygame-ce" in the panel, or install it as described
+    in Installation, then restart Blender if it still is not found.
 
 No devices detected
     Tick the header checkbox, then press the rescan button. On Linux,

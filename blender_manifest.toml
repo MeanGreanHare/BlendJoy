@@ -4,13 +4,14 @@ id = "blendjoy"
 version = "0.1.0"
 name = "BlendJoy"
 tagline = "Map joystick axes, buttons and hats to drivers"
-maintainer = "Critter Smoothie <you@example.com>"
+maintainer = "Your Name <you@example.com>"
 type = "add-on"
 
 blender_version_min = "5.0.0"
 license = ["SPDX:GPL-3.0-or-later"]
 platforms = ["windows-x64", "linux-x64"]
 
+# pygame-ce (the maintained fork of pygame; it still imports as `pygame`).
 # One wheel per platform. Match the cpXY tag to Blender's Python (check in
 # Blender's Python console:  import sys; print(sys.version)
 #   3.11 -> cp311, 3.13 -> cp313).
@@ -18,9 +19,15 @@ platforms = ["windows-x64", "linux-x64"]
 # packages with:
 #   blender --command extension build --split-platforms
 wheels = [
-  "./wheels/pygame-2.6.1-cp313-cp313-win_amd64.whl",
-  "./wheels/pygame-2.6.1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+  "./wheels/pygame_ce-2.5.8-cp313-cp313-win_amd64.whl",
+  "./wheels/pygame_ce-2.5.8-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
 ]
+
+# Blender shows these to the user. Reasons must stay short.
+[permissions]
+network = "Download pygame-ce from PyPI when you click Install"
+files = "Save controller profiles; install pygame-ce to user modules"
+clipboard = "Read the property path for per-component drivers"
 
 [build]
 # Keep repo-only files out of the extension package.

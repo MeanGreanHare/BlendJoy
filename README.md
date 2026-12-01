@@ -1,10 +1,8 @@
 # BlendJoy
 
-Disclosure.  This plugin was created using Claude code.
-
 Map joystick, gamepad, wheel and throttle inputs to Blender drivers, so you can animate and control properties live with a physical controller.
 
-BlendJoy is a Blender 5.x extension for Windows and Linux. It reads controllers through [pygame-ce](https://pypi.org/project/pygame-ce/) (SDL2) and publishes each input as a value that ordinary Blender drivers can read. No scripting or "Auto Run Python Scripts" is needed.
+BlendJoy is a Blender 5.x extension for Windows and Linux. It reads controllers through [pygame-ce](https://pyga.me/) (the maintained fork of pygame, SDL2) and publishes each input as a value that ordinary Blender drivers can read. No scripting or "Auto Run Python Scripts" is needed.
 
 > Status: early release (0.1.0). Expect rough edges, and please report what you find.
 
@@ -13,7 +11,9 @@ BlendJoy is a Blender 5.x extension for Windows and Linux. It reads controllers 
 - **Axes, buttons and hats** mapped to any property that can have a driver.
 - **Right-click to drive:** right-click a property, choose *Drive with New Joystick Input*, move a control, done. Vector properties get a driver only on the component you clicked.
 - **Learn mode** detects whichever axis or button you move.
-- **Per-mapping tuning:** dead zone, invert, full or half axis range, smoothing, output range, and momentary or toggle buttons.
+- **Per-mapping tuning:** dead zone, invert, full or half axis range, output range, and momentary or toggle buttons.
+- **Response curves** for axes (slow start, fast start, S-curve) and **timed ramps with easing** for buttons and hats.
+- **Wave generator:** sine, triangle, square, sawtooth and random waves, started by a button or running continuously, with amplitude and frequency optionally controlled by another input.
 - **Banks:** a button switches the same physical axes between different sets of mappings, with optional jump prevention.
 - **Controller profiles:** save and load a mapping set for each controller, with optional auto-load when the controller connects.
 - **Live monitor** of every axis, button and hat.
@@ -25,13 +25,14 @@ See [`BlendJoy_Guide.txt`](BlendJoy_Guide.txt) for the full user guide.
 
 - Blender 5.0 or newer
 - Windows (x64) or Linux (x64)
-- pygame, available to Blender's Python (see below)
+- pygame-ce, available to Blender's Python (see below)
 - A controller supported by SDL2
 
 ## Installation
 
-1. Get pygame into Blender, using either method:
-   - **Bundled wheel:** download the pygame wheel for your Blender's Python version and platform into `wheels/`, and make sure the file names match the `wheels` list in `blender_manifest.toml`. Check Blender's Python with `import sys; print(sys.version)` (Python 3.13 uses the `cp313` wheels).
+1. Get pygame-ce into Blender, using any of these methods:
+   - **Install button:** enable BlendJoy's checkbox in the panel; if pygame-ce is missing, click **Install pygame-ce** (needs internet, downloads from PyPI).
+   - **Bundled wheel:** download the pygame-ce wheel (`pygame_ce-...whl`) for your Blender's Python version and platform into `wheels/`, and make sure the file names match the `wheels` list in `blender_manifest.toml`. Check Blender's Python with `import sys; print(sys.version)` (Python 3.13 uses the `cp313` wheels).
    - **Install into Blender's Python:** in Blender's Python Console:
 
      ```python
@@ -39,10 +40,10 @@ See [`BlendJoy_Guide.txt`](BlendJoy_Guide.txt) for the full user guide.
      target = bpy.utils.user_resource('SCRIPTS', path="modules", create=True)
      subprocess.check_call([sys.executable, "-m", "ensurepip"])
      subprocess.check_call([sys.executable, "-m", "pip", "install",
-                            "pygame", "--target", target])
+                            "pygame-ce", "--target", target])
      ```
 
-     then restart Blender. If you use this method, remove the `wheels` entry from `blender_manifest.toml`.
+     then restart Blender. Do not have both `pygame` and `pygame-ce` installed; remove one. If you use this method, remove the `wheels` entry from `blender_manifest.toml`.
 2. Build the extension from this folder:
 
    ```
@@ -70,7 +71,7 @@ BlendJoy is licensed under the **GNU General Public License v3.0 or later** (`GP
 
 BlendJoy uses third-party software that is not part of this repository:
 
-- **pygame** is licensed under the LGPL 2.1.
-- **SDL2**, which is bundled inside pygame's wheels, is licensed under the zlib license.
+- **pygame-ce** is licensed under the LGPL 2.1. The notice and source links are in `THIRD_PARTY_NOTICES.txt`; the license texts are in `licenses/`.
+- **SDL2**, which is bundled inside pygame-ce's wheels, is licensed under the zlib license.
 
-If you redistribute pygame wheels together with BlendJoy, include their license notices.
+If you redistribute pygame-ce wheels together with BlendJoy, include their license notices.

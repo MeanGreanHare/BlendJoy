@@ -1,0 +1,54 @@
+BlendJoy - third-party notices
+==============================
+
+BlendJoy itself is licensed under GPL-3.0-or-later (see LICENSE).
+
+It uses the following third-party software. These are not modified by
+BlendJoy.
+
+1. pygame-ce (pygame - Community Edition)
+-----------------------------------------
+   Used for:    reading joystick, gamepad and wheel input (it is imported
+                as the "pygame" module).
+   Version:     2.5.8 (the version named in blender_manifest.toml)
+   Copyright:   pygame was created by Pete Shinners; pygame-ce is
+                maintained by the pygame community. Copyright belongs to
+                the pygame and pygame-ce authors and contributors.
+   License:     GNU Lesser General Public License, version 2.1
+                (full text: licenses/LGPL-2.1.txt)
+   Home page:   https://pyga.me/
+   Source code: https://github.com/pygame-community/pygame-ce
+                https://pypi.org/project/pygame-ce/2.5.8/#files
+                (the source distribution "pygame_ce-2.5.8.tar.gz" and the
+                matching git tag contain the complete corresponding
+                source of the library)
+
+   How BlendJoy uses it: the wheel files in the "wheels" folder are the
+   unmodified binary packages published on PyPI. They are installed by
+   Blender as a separate package, and BlendJoy only imports and calls
+   them. You may replace them with any other build of pygame-ce (for
+   example a newer version or one you compiled yourself) by installing it
+   over them; BlendJoy does not depend on the bundled files being
+   unchanged. The "Install pygame-ce" button downloads the same package from
+   PyPI instead.
+
+2. SDL2 (Simple DirectMedia Layer), and other libraries inside the wheel
+-----------------------------------------------------------------------
+   The pygame-ce wheels contain compiled copies of SDL2 and of other
+   libraries that pygame-ce is built with (for example SDL_image,
+   SDL_mixer, SDL_ttf, FreeType and image/audio codecs). BlendJoy only
+   uses the joystick part of SDL2.
+
+   SDL2:        zlib license (licenses/SDL-zlib.txt)
+                https://www.libsdl.org/
+
+   The other bundled libraries have their own, mostly permissive,
+   licenses. Each wheel carries its own license files inside its
+   ".dist-info" folder; they are kept intact when you ship the wheel
+   unmodified. If you repackage or unpack the wheel, keep those files
+   with it.
+
+If you redistribute BlendJoy with the wheels, keep this file, the
+"licenses" folder and the wheels' own license files together with it.
+This file is a good-faith summary, not legal advice. Check the license
+files inside the wheel you actually ship.
