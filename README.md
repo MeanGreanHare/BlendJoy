@@ -4,7 +4,7 @@ Disclosure.  This plugin was created using Claude code.
 
 Map joystick, gamepad, wheel and throttle inputs to Blender drivers, so you can animate and control properties live with a physical controller.
 
-BlendJoy is a Blender 5.x extension for Windows and Linux. It reads controllers through [pygame](https://www.pygame.org/) (SDL2) and publishes each input as a value that ordinary Blender drivers can read. No scripting or "Auto Run Python Scripts" is needed.
+BlendJoy is a Blender 5.x extension for Windows and Linux. It reads controllers through [pygame-ce](https://pypi.org/project/pygame-ce/) (SDL2) and publishes each input as a value that ordinary Blender drivers can read. No scripting or "Auto Run Python Scripts" is needed.
 
 > Status: early release (0.1.0). Expect rough edges, and please report what you find.
 
