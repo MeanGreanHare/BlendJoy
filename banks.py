@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""BlendJoy: bank switching."""
+
+from .common import _eff_source, _redraw_ui, _rt
+from .devices import _detect_button
+
+
+def _set_bank(sc, new):
+    """Make `new` the active bank for scene `sc`."""
+    s = sc.joydriver
+    new = max(1, min(max(1, s.bank_count), int(new)))
+    if new == s.active_bank:
+        return
+    s.active_bank = new
+    if s.pickup:
+        for m in s.mappings:
+            if (m.bank == new and
+                    _eff_source(m) in ("AXIS", "HAT_X", "HAT_Y")):
+                _rt["pickup"][(sc.name, m.name)] = None
+    _redraw_ui()
+
+
+def _process_switches(sc):
+    """React to presses of the bank-switch buttons."""
+    s = sc.joydriver
+    n = max(1, s.bank_count)
+    for i, sw in enumerate(s.bank_switches):
+        if sw.learning:
+            continue
+        key = (sc.name, i)
+        j = _rt["joys"].get(sw.device)
+        if j is None:
+            continue
+        try:
+            down = bool(j.get_button(sw.button))
+        except Exception:  # noqa: BLE001
+            continue
+        was = _rt["sw_last"].get(key, False)
+        _rt["sw_last"][key] = down
+        if down == was:
+            continue
+        if down:
+            if sw.mode == "SELECT":
+                _set_bank(sc, sw.target)
+            elif sw.mode == "NEXT":
+                _set_bank(sc, s.active_bank % n + 1)
+            elif sw.mode == "PREV":
+                _set_bank(sc, (s.active_bank - 2) % n + 1)
+            elif sw.mode == "MOMENTARY":
+                _rt["sw_prev"][key] = s.active_bank
+                _set_bank(sc, sw.target)
+        elif sw.mode == "MOMENTARY":
+            prev = _rt["sw_prev"].pop(key, None)
+            if prev:
+                _set_bank(sc, prev)
+
+
+def _learn_switch(sw, key, scene_name, idx):
+    """Assign the next pressed button to a bank switch."""
+    found = _detect_button(key)
+    if found is not None:
+        sw.device, sw.button = found
+        sw.learning = False
+        # The press that taught us must not also fire the switch.
+        _rt["sw_last"][(scene_name, idx)] = True

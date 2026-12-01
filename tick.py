@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""BlendJoy: the polling timer."""
+
+import time
+
+import bpy
+
+from .common import _carrier, _redraw_ui, _redraw_viewports, _rt
+from .devices import _init, _learn, _rescan, _shutdown
+from .processing import _process, _sub_key, _wave_state
+from .banks import _learn_switch, _process_switches
+from .keying import _learn_action, _process_actions, _record_tick
+from .migrations import _migrate_legacy_drivers, _migrate_wave_gate
+from .profiles import _auto_apply
+
+
+_draw_handles = []
+
+
+def _vp_draw_cb():
+    """Runs inside every 3D viewport redraw; only counts, draws nothing."""
+    st = _rt["stats"]
+    if st is None:
+        return
+    now = time.perf_counter()
+    last = st["vp_last"]
+    if last is not None:
+        st["vp_gap_max"] = max(st["vp_gap_max"], now - last)
+    st["vp_last"] = now
+    st["vp_draws"] += 1
+
+
+def _tick_impl():
+    if not _rt["migrated"]:
+        _rt["migrated"] = True
+        _migrate_legacy_drivers()
+        _migrate_wave_gate()
+
+    scenes = [sc for sc in bpy.data.scenes if sc.joydriver.enabled]
+    if not scenes:
+        _rt["need_scan"] = True   # re-detect devices when re-enabled
+        if _rt["ready"]:
+            # Release SDL shortly after polling is switched off.
+            now = time.monotonic()
+            if _rt["idle_since"] is None:
+                _rt["idle_since"] = now
+            elif now - _rt["idle_since"] > 10.0:
+                _shutdown()
+        return 0.5
+    _rt["idle_since"] = None
+
+    pg = _init()
+    if pg is None:
+        return 1.0
+
+    if _rt["need_scan"]:
+        _rescan()
+
+    pg.event.pump()
+    for ev in pg.event.get():
+        if ev.type in (pg.JOYDEVICEADDED, pg.JOYDEVICEREMOVED):
+            _rescan()
+
+    _auto_apply(scenes)
+
+    learning_keys = set()
+    carrier = _carrier()
+    dirty = False
+    for sc in scenes:
+        sj = sc.joydriver
+        min_change = sj.min_change
+        for i, sw in enumerate(sj.bank_switches):
+            if sw.learning:
+                skey = ("sw:" + sc.name, str(i))
+                learning_keys.add(skey)
+                _learn_switch(sw, skey, sc.name, i)
+        _process_switches(sc)
+        for i, a in enumerate(sj.actions):
+            if a.learning:
+                akey = ("act:" + sc.name, str(i))
+                learning_keys.add(akey)
+                _learn_action(a, akey, sc.name, i)
+        _process_actions(sc)
+        _record_tick(sc)
+        for m in sj.mappings:
+            key = (sc.name, m.name)
+            if m.learning or m.learning2:
+                learning_keys.add(key)
+                _learn(m, key, second=m.learning2)
+                if m.learning or m.learning2:
+                    continue
+                if m.source == "WAVE":
+                    # The press that taught us must not also fire the gate.
+                    _wave_state(key, time.perf_counter())["btn"] = True
+            if m.source == "MULTI":
+                waiting = False
+                for tag, sub in (("A", m.sub_a), ("B", m.sub_b)):
+                    if not sub.learning:
+                        continue
+                    skey = _sub_key(key, tag)
+                    learning_keys.add(skey)
+                    _learn(sub, skey)
+                    if sub.learning:
+                        waiting = True
+                    elif sub.source == "WAVE":
+                        _wave_state(skey, time.perf_counter())["btn"] = True
+                if waiting:
+                    continue
+            if m.name not in carrier:
+                carrier[m.name] = _rt["out"].get(key, m.value)
+            if m.bank and m.bank != sj.active_bank:
+                continue          # inactive bank: hold the last value
+            if _process(m, key, min_change, carrier):
+                dirty = True
+                if _rt["stats"] is not None:
+                    _rt["stats"]["writes"] += 1
+    for k in [k for k in _rt["base"] if k not in learning_keys]:
+        del _rt["base"][k]
+    for k in [k for k in _rt["learn_pend"] if k not in learning_keys]:
+        del _rt["learn_pend"][k]
+
+    if dirty:
+        method = scenes[0].joydriver.update_method
+        if method != "REDRAW_ONLY":
+            # Tag only the tiny carrier datablock so dependent drivers re-run.
+            carrier.update_tag()
+            if any(sc.joydriver.force_update for sc in scenes):
+                for sc in scenes:
+                    sc.update_tag()
+        st = _rt["stats"]
+        if method == "EVAL":
+            # Diagnostic: evaluate the dependency graph right now so its
+            # cost is measured separately from drawing.
+            t1 = time.perf_counter()
+            try:
+                bpy.context.evaluated_depsgraph_get()
+            except Exception:  # noqa: BLE001
+                pass
+            d = time.perf_counter() - t1
+            if st is not None:
+                st["eval_n"] += 1
+                st["eval_sum"] += d
+                st["eval_max"] = max(st["eval_max"], d)
+        if method != "TAG_ONLY":
+            _redraw_viewports()
+            if st is not None:
+                st["tags"] += 1
+
+    if learning_keys or any(sc.joydriver.live_ui or sc.joydriver.show_stats
+                            for sc in scenes):
+        _redraw_ui()
+
+    rate = max(10, min(240, scenes[0].joydriver.rate))
+    return 1.0 / rate
+
+
+def _new_stats(now):
+    return {"start": now, "last": None, "n": 0, "t_sum": 0.0, "t_max": 0.0,
+            "gap_sum": 0.0, "gap_max": 0.0, "writes": 0, "tags": 0,
+            "want": 0.0, "eval_n": 0, "eval_sum": 0.0, "eval_max": 0.0,
+            "panel_n": 0, "panel_sum": 0.0, "panel_max": 0.0,
+            "vp_draws": 0, "vp_gap_max": 0.0, "vp_last": None}
+
+
+def _stat_tick(t0, dt, active):
+    """Accumulate per-tick timings; publish a report once per second."""
+    st = _rt["stats"]
+    if st is None or not active:
+        _rt["stats"] = _new_stats(t0) if active else None
+        return
+    if st["last"] is not None:
+        gap = t0 - st["last"]
+        st["gap_sum"] += gap
+        st["gap_max"] = max(st["gap_max"], gap)
+    st["last"] = t0
+    st["n"] += 1
+    st["t_sum"] += dt
+    st["t_max"] = max(st["t_max"], dt)
+    span = t0 - st["start"]
+    if span >= 1.0 and st["n"] > 1:
+        n = st["n"]
+        _rt["stat_report"] = {
+            "rate": n / span,
+            "tick_avg": st["t_sum"] / n * 1000.0,
+            "tick_max": st["t_max"] * 1000.0,
+            "gap_avg": st["gap_sum"] / (n - 1) * 1000.0,
+            "gap_max": st["gap_max"] * 1000.0,
+            "want": st["want"] * 1000.0,
+            "writes": st["writes"] / span,
+            "tags": st["tags"] / span,
+            "eval_n": st["eval_n"],
+            "eval_avg": (st["eval_sum"] / st["eval_n"] * 1000.0
+                         if st["eval_n"] else 0.0),
+            "eval_max": st["eval_max"] * 1000.0,
+            "panel_n": st["panel_n"] / span,
+            "panel_avg": (st["panel_sum"] / st["panel_n"] * 1000.0
+                          if st["panel_n"] else 0.0),
+            "panel_max": st["panel_max"] * 1000.0,
+            "vp_draws": st["vp_draws"] / span,
+            "vp_gap_max": st["vp_gap_max"] * 1000.0,
+        }
+        _rt["stats"] = _new_stats(t0)
+        _rt["stats"]["last"] = t0
+        _rt["stats"]["want"] = st["want"]
+        _redraw_ui()
+
+
+def _tick():
+    t0 = time.perf_counter()
+    try:
+        interval = _tick_impl()
+        active = interval < 0.45          # idle polling is 0.5 s or slower
+        _stat_tick(t0, time.perf_counter() - t0, active)
+        if active and _rt["stats"] is not None:
+            _rt["stats"]["want"] = interval
+        return interval
+    except Exception as e:  # noqa: BLE001
+        _rt["err"] = "Poll error: %s" % e
+        return 1.0

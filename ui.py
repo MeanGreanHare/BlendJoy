@@ -1,0 +1,549 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""BlendJoy: panels and lists."""
+
+import math
+import sys
+import time
+
+from bpy.types import Panel, UIList
+
+from .common import _CARRIER_NAME, _driver_path, _eff_source, _out, _rt
+from .processing import _sub_key
+from .profiles import _profile_is_auto
+
+
+# --------------------------------------------------------------------------
+# UI
+# --------------------------------------------------------------------------
+
+_COMBINE_SHORT = {"AVERAGE": "avg", "ADD": "+", "SUBTRACT": "-",
+                  "MULTIPLY": "x", "MIN": "min", "MAX": "max"}
+_SRC_SHORT = {"AXIS": "Axis", "BUTTON": "Btn", "HAT_X": "HatX",
+              "HAT_Y": "HatY", "WAVE": "Wave"}
+
+
+def _short_input(sub):
+    if sub.source == "WAVE":
+        return "Wave"
+    return "D%d %s%d" % (sub.device, _SRC_SHORT[sub.source], sub.index)
+
+
+class JOYDRIVER_UL_mappings(UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data,
+                  active_propname, index):
+        row = layout.row(align=True)
+        sj = context.scene.joydriver
+        row.active = item.bank == 0 or item.bank == sj.active_bank
+        row.prop(item, "name", text="", emboss=False, icon="DRIVER")
+        if (item.learning or item.learning2 or item.sub_a.learning
+                or item.sub_b.learning):
+            row.label(text="Listening...", icon="REC")
+        else:
+            tag = "B%d  " % item.bank if item.bank else ""
+            if item.source == "MULTI":
+                row.label(text="%sMulti: %s %s %s" % (
+                    tag, _short_input(item.sub_a),
+                    _COMBINE_SHORT[item.combine],
+                    _short_input(item.sub_b)))
+            elif item.source == "WAVE":
+                row.label(text="%sWave %.2f Hz" % (tag, item.wave_freq))
+            else:
+                text = "%sDev%d %s %d" % (
+                    tag, item.device, _SRC_SHORT[item.source], item.index)
+                if item.adv_input:
+                    text += " %s %s%s %d" % (
+                        _COMBINE_SHORT[item.combine],
+                        "D%d " % item.device2
+                        if item.device2 != item.device else "",
+                        _SRC_SHORT[item.src2], item.index2)
+                row.label(text=text)
+        row.label(text="%+.3f" % _out(item.id_data.name, item))
+
+
+def _draw_input(col, s, m, top):
+    """Draw the settings of one input below its Source dropdown and Learn
+    button. `m` is a mapping, or one half of a Multi-Source mapping; Bank
+    and Advanced Input exist only on a mapping (`top`)."""
+    eff = _eff_source(m)
+    if m.source == "WAVE":
+        # Device and Index only matter when a button starts the wave, so
+        # they are greyed otherwise.
+        btn = col.column()
+        btn.active = m.wave_gate != "ALWAYS"
+        btn.prop(m, "device")
+        btn.prop(m, "index")
+        if top:
+            col.prop(m, "bank")
+        col.separator()
+        col.prop(m, "wave_gate")
+        if m.wave_gate != "ALWAYS":
+            col.prop(m, "wave_stop")
+        col.separator()
+        col.prop(m, "wave_shape")
+        col.prop(m, "wave_freq")
+        col.prop(m, "wave_amp")
+        col.prop(m, "wave_phase")
+        if m.wave_shape == "SQUARE":
+            col.prop(m, "wave_duty")
+        col.separator()
+        col.prop_search(m, "wave_freq_src", s, "mappings")
+        col.prop_search(m, "wave_amp_src", s, "mappings")
+    else:
+        col.prop(m, "device")
+        col.prop(m, "index")
+        if top:
+            col.prop(m, "bank")
+            col.prop(m, "adv_input")
+            if m.adv_input:
+                adv = col.box().column(align=True)
+                adv.prop(m, "combine")
+                adv.prop(m, "src2", text="With")
+                row = adv.row(align=True)
+                row.use_property_split = False
+                row.prop(m, "device2")
+                row.prop(m, "index2")
+                row.operator("joydriver.learn", text="", icon="REC",
+                             depress=m.learning2).second = True
+        col.separator()
+        if eff == "BUTTON":
+            col.prop(m, "button_mode")
+            if m.button_mode == "STEP":
+                col.prop(m, "step_amount")
+                col.prop(m, "step_limit")
+            elif m.button_mode == "PULSE":
+                col.prop(m, "pulse_hold")
+        else:
+            col.prop(m, "deadzone")
+            col.prop(m, "axis_range")
+            if eff == "AXIS":
+                col.prop(m, "curve")
+                if m.curve != "LINEAR":
+                    col.prop(m, "curve_strength")
+        if not (eff == "BUTTON" and m.button_mode in {"STEP", "PULSE"}):
+            col.prop(m, "invert")
+        col.separator()
+        if eff == "AXIS":
+            col.prop(m, "smoothing")
+        else:
+            col.prop(m, "transition")
+            if m.transition == "TIMED":
+                col.prop(m, "rise_time")
+                col.prop(m, "fall_time")
+                col.prop(m, "ramp_curve")
+            else:
+                col.prop(m, "smoothing")
+    col.separator()
+    if not (eff == "BUTTON" and m.button_mode == "STEP"):
+        col.prop(m, "out_min")
+        col.prop(m, "out_max")
+    col.prop(m, "out_degrees")
+
+
+class JOYDRIVER_PT_main(Panel):
+    bl_label = "BlendJoy"
+    bl_idname = "JOYDRIVER_PT_main"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "scene"
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.joydriver, "enabled", text="")
+
+    def draw(self, context):
+        t0 = time.perf_counter()
+        try:
+            self._draw_body(context)
+        finally:
+            st = _rt["stats"]
+            if st is not None:
+                d = time.perf_counter() - t0
+                st["panel_n"] += 1
+                st["panel_sum"] += d
+                st["panel_max"] = max(st["panel_max"], d)
+
+    def _draw_body(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        sc = context.scene
+        s = sc.joydriver
+
+        if _rt["err"]:
+            box = layout.box()
+            box.alert = True
+            box.label(text=_rt["err"], icon="ERROR")
+            if _rt["pg_missing"] or _rt["install"]["state"] != "idle":
+                ist = _rt["install"]
+                if ist["state"] == "running":
+                    box.label(text="Installing pygame-ce...", icon="TIME")
+                else:
+                    box.operator("joydriver.install_pygame",
+                                 icon="IMPORT")
+                    if ist["state"] == "error":
+                        box.label(text=ist["msg"], icon="ERROR")
+                box.label(text="Downloads pygame-ce from PyPI (needs "
+                               "internet).")
+
+        # Devices
+        box = layout.box()
+        row = box.row()
+        row.label(text="Devices", icon="OUTLINER_OB_EMPTY")
+        row.operator("joydriver.rescan", text="", icon="FILE_REFRESH")
+        if not _rt["joys"]:
+            box.label(text="None detected (enable, then rescan)")
+            if sys.platform.startswith("linux"):
+                box.label(text="Linux: check read access to /dev/input/*", icon="INFO")
+                box.label(text="(add your user to the 'input' group, or add a udev rule;")
+                box.label(text="Flatpak/Snap Blender needs --device=all or equivalent)")
+        for i, j in _rt["joys"].items():
+            try:
+                box.label(text="%d: %s  (%dA %dB %dH)" % (
+                    i, j.get_name(), j.get_numaxes(),
+                    j.get_numbuttons(), j.get_numhats()))
+            except Exception:  # noqa: BLE001
+                pass
+
+        col = layout.column()
+        col.prop(s, "rate")
+        col.prop(s, "min_change")
+        col.prop(s, "force_update")
+
+
+        if s.bank_count > 1:
+            layout.label(text="Active bank: %d of %d" % (
+                s.active_bank, s.bank_count), icon="MOD_ARRAY")
+
+        # Mapping list
+        row = layout.row()
+        row.template_list("JOYDRIVER_UL_mappings", "", s, "mappings",
+                          s, "active_index", rows=4)
+        col = row.column(align=True)
+        col.operator("joydriver.mapping_add", icon="ADD", text="")
+        col.operator("joydriver.mapping_remove", icon="REMOVE", text="")
+        col.separator()
+        col.operator("joydriver.mapping_move", icon="TRIA_UP",
+                     text="").direction = "UP"
+        col.operator("joydriver.mapping_move", icon="TRIA_DOWN",
+                     text="").direction = "DOWN"
+
+        if not s.mappings:
+            layout.label(text="Add a mapping, or right-click a property")
+            layout.label(text="and choose 'Drive with New Joystick Input'.")
+            return
+
+        m = s.mappings[min(s.active_index, len(s.mappings) - 1)]
+        key = (sc.name, m.name)
+
+        box = layout.box()
+        box.prop(m, "source")           # on top, right above Learn Input
+        if m.source == "MULTI":
+            col = box.column()
+            col.prop(m, "combine")
+            col.prop(m, "bank")
+            split = box.split(factor=0.5, align=True)
+            for tag, sub in (("A", m.sub_a), ("B", m.sub_b)):
+                side = split.box().column()
+                side.use_property_split = False
+                side.prop(sub, "source", text="Source %s" % tag)
+                op = side.operator(
+                    "joydriver.learn",
+                    text="Listening..." if sub.learning else "Learn Input",
+                    icon="REC", depress=sub.learning)
+                op.side = tag
+                _draw_input(side, s, sub, False)
+            col = box.column()
+            col.separator()
+            va = _rt["out"].get(_sub_key(key, "A"))
+            vb = _rt["out"].get(_sub_key(key, "B"))
+            col.label(text="A: %s    B: %s" % (
+                "--" if va is None else "%+.3f" % va,
+                "--" if vb is None else "%+.3f" % vb))
+            col.label(text="Output: %+.4f" % _out(sc.name, m))
+        else:
+            row = box.row(align=True)
+            row.operator("joydriver.learn",
+                         text="Listening..." if m.learning else "Learn Input",
+                         icon="REC", depress=m.learning)
+            col = box.column()
+            _draw_input(col, s, m, True)
+            col.separator()
+            raw = _rt["raw"].get(key)
+            col.label(text="Input: %s" % (
+                "--" if raw is None else "%+.3f" % raw))
+            outv = _out(sc.name, m)
+            if m.out_degrees:
+                col.label(text="Output: %+.4f rad (%+.2f\u00b0)"
+                          % (outv, math.degrees(outv)))
+            else:
+                col.label(text="Output: %+.4f" % outv)
+
+        box.label(text='Manual driver: ID type Text "%s"' % _CARRIER_NAME)
+        row = box.row()
+        row.label(text="Path: " + _driver_path(m.name))
+        row.operator("joydriver.copy_path", text="", icon="COPYDOWN")
+
+
+class JOYDRIVER_PT_banks(Panel):
+    bl_label = "Banks"
+    bl_idname = "JOYDRIVER_PT_banks"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "scene"
+    bl_parent_id = "JOYDRIVER_PT_main"
+    bl_order = 0
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.joydriver
+
+        layout.prop(s, "bank_count")
+        row = layout.row(align=True)
+        for b in range(1, s.bank_count + 1):
+            op = row.operator("joydriver.bank_set", text=str(b),
+                              depress=(b == s.active_bank))
+            op.bank = b
+        layout.prop(s, "pickup")
+
+        layout.separator()
+        row = layout.row()
+        row.label(text="Bank Switch Buttons")
+        row.operator("joydriver.bank_switch_add", text="", icon="ADD")
+        if not s.bank_switches:
+            layout.label(text="Press + then a joystick button to add one")
+        for i, sw in enumerate(s.bank_switches):
+            box = layout.box()
+            row = box.row(align=True)
+            if sw.learning:
+                row.label(text="Press a button...", icon="REC")
+            else:
+                row.label(text="Dev%d  Button %d" % (sw.device, sw.button))
+            op = row.operator("joydriver.bank_switch_learn", text="Learn",
+                              depress=sw.learning)
+            op.index = i
+            op = row.operator("joydriver.bank_switch_remove", text="",
+                              icon="X")
+            op.index = i
+            col = box.column()
+            col.prop(sw, "device")
+            col.prop(sw, "button")
+            col.prop(sw, "mode")
+            if sw.mode in {"SELECT", "MOMENTARY"}:
+                col.prop(sw, "target")
+
+
+class JOYDRIVER_PT_actions(Panel):
+    bl_label = "Actions"
+    bl_idname = "JOYDRIVER_PT_actions"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "scene"
+    bl_parent_id = "JOYDRIVER_PT_main"
+    bl_order = 1
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.joydriver
+
+        layout.operator("joydriver.key_driven", icon="KEY_HLT")
+        layout.prop(s, "drivers_muted", toggle=True,
+                    text="Drivers Muted: keyframes play"
+                    if s.drivers_muted else "Mute Drivers (to play keyframes)",
+                    icon="MUTE_IPO_ON" if s.drivers_muted
+                    else "MUTE_IPO_OFF")
+        row = layout.row(align=True)
+        op = row.operator("joydriver.action_add", text="Key Button",
+                          icon="ADD")
+        op.kind = "KEY"
+        op = row.operator("joydriver.action_add", text="Jump +",
+                          icon="FRAME_NEXT")
+        op.kind, op.frames = "STEP", 10
+        op = row.operator("joydriver.action_add", text="Jump -",
+                          icon="FRAME_PREV")
+        op.kind, op.frames = "STEP", -10
+        op = row.operator("joydriver.action_add", text="Mute",
+                          icon="MUTE_IPO_ON")
+        op.kind = "MUTE"
+        if _rt["act_msg"]:
+            layout.label(text=_rt["act_msg"], icon="INFO")
+        if not s.actions:
+            layout.label(text="Add one, then press a button or hat")
+        for i, a in enumerate(s.actions):
+            box = layout.box()
+            row = box.row(align=True)
+            if a.learning:
+                row.label(text="Press a button or hat...", icon="REC")
+            else:
+                what = ("Keyframe values" if a.kind == "KEY"
+                        else "Toggle drivers" if a.kind == "MUTE"
+                        else "Jump %+d frames" % a.frames)
+                row.label(text="%s  (Dev%d %s %d)" % (
+                    what, a.device,
+                    "Btn" if a.input == "BUTTON" else
+                    a.input.replace("_", " ").title(), a.index))
+            op = row.operator("joydriver.action_learn", text="Learn",
+                              depress=a.learning)
+            op.index = i
+            op = row.operator("joydriver.action_remove", text="", icon="X")
+            op.index = i
+            col = box.column()
+            col.prop(a, "kind")
+            col.prop(a, "device")
+            col.prop(a, "input")
+            col.prop(a, "index")
+            if a.kind == "KEY":
+                col.prop(a, "advance")
+                col.prop(a, "rec_enabled")
+                if a.rec_enabled:
+                    col.prop(a, "long_time")
+                    col.prop(a, "rec_min_change")
+                    col.prop(a, "rec_interval")
+                    rec = _rt["rec"]
+                    armed = (rec is not None and rec["idx"] == i
+                             and rec["scene"] == context.scene.name)
+                    op = col.operator(
+                        "joydriver.record_toggle",
+                        text="Recording (click to stop)" if armed
+                        else "Record While Playing",
+                        icon="REC" if armed else "RADIOBUT_OFF",
+                        depress=armed)
+                    op.index = i
+            elif a.kind == "STEP":
+                col.prop(a, "frames")
+                col.prop(a, "repeat")
+
+
+class JOYDRIVER_PT_profiles(Panel):
+    bl_label = "Controller Profiles"
+    bl_idname = "JOYDRIVER_PT_profiles"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "scene"
+    bl_parent_id = "JOYDRIVER_PT_main"
+    bl_order = 2
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        s = context.scene.joydriver
+        col = layout.column()
+        col.prop(s, "profile_device")
+        row = col.row(align=True)
+        row.prop(s, "profile_pick")
+        row.operator("joydriver.profile_load", text="", icon="IMPORT")
+        row.operator("joydriver.profile_set_auto", text="", icon="PINNED",
+                     depress=_profile_is_auto(s.profile_pick))
+        row.operator("joydriver.profile_delete", text="", icon="TRASH")
+        col.prop(s, "profile_all")
+        col.prop(s, "auto_load")
+        if _rt["auto_msg"]:
+            col.label(text=_rt["auto_msg"], icon="INFO")
+        col.separator()
+        row = col.row(align=True)
+        row.prop(s, "profile_name")
+        row.operator("joydriver.profile_save", text="", icon="EXPORT")
+        layout.operator("joydriver.profile_open_folder", icon="FILE_FOLDER")
+
+
+class JOYDRIVER_PT_monitor(Panel):
+    bl_label = "Live Monitor"
+    bl_idname = "JOYDRIVER_PT_monitor"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "scene"
+    bl_parent_id = "JOYDRIVER_PT_main"
+    bl_order = 3
+
+    def draw_header(self, context):
+        # Header checkbox: switch off to stop the continuous redraws.
+        self.layout.prop(context.scene.joydriver, "live_ui", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        s = context.scene.joydriver
+        if not s.live_ui:
+            layout.label(text="Live updating is off (tick the box above)")
+            return
+        if not _rt["joys"]:
+            layout.label(text="No devices detected")
+            return
+        for i, j in _rt["joys"].items():
+            try:
+                layout.label(text="Device %d" % i)
+                flow = layout.grid_flow(row_major=True, columns=2,
+                                        even_columns=True, align=True)
+                for a in range(j.get_numaxes()):
+                    flow.label(text="A%d  %+.2f" % (a, j.get_axis(a)))
+                pressed = [str(b) for b in range(j.get_numbuttons())
+                           if j.get_button(b)]
+                layout.label(text="Buttons: " + (", ".join(pressed) or "-"))
+                for h in range(j.get_numhats()):
+                    layout.label(text="Hat %d: %s" % (h, j.get_hat(h)))
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class JOYDRIVER_PT_stats(Panel):
+    bl_label = "Performance Stats"
+    bl_idname = "JOYDRIVER_PT_stats"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "scene"
+    bl_parent_id = "JOYDRIVER_PT_main"
+    bl_order = 4
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.joydriver, "show_stats", text="")
+
+    def draw(self, context):
+        layout = self.layout
+        s = context.scene.joydriver
+        if not s.show_stats:
+            layout.label(text="Tick the box above to show timings")
+            return
+        layout.prop(s, "update_method")
+        r = _rt["stat_report"]
+        if not s.enabled or r is None:
+            layout.label(text="Enable polling and move the stick...")
+            return
+        col = layout.column(align=True)
+        col.label(text="Poll loop (plugin cost)")
+        col.label(text="   work per tick: %.2f ms avg, %.2f ms max" % (
+            r["tick_avg"], r["tick_max"]))
+        col.separator()
+        col.label(text="Timer cadence (Blender cost)")
+        col.label(text="   wanted every %.1f ms" % r["want"])
+        col.label(text="   actual: %.1f ms avg, %.1f ms worst" % (
+            r["gap_avg"], r["gap_max"]))
+        col.separator()
+        col.label(text="Activity")
+        col.label(text="   ticks/s: %.0f   value writes/s: %.0f   "
+                       "viewport redraws/s: %.0f" % (
+                           r["rate"], r["writes"], r["tags"]))
+        if r.get("eval_n"):
+            col.separator()
+            col.label(text="Dependency graph evaluation")
+            col.label(text="   %.2f ms avg, %.2f ms worst (%d/s)" % (
+                r["eval_avg"], r["eval_max"], r["eval_n"]))
+        col.separator()
+        col.label(text="Drawing")
+        col.label(text="   viewport draws/s: %.0f   longest gap: %.0f ms" % (
+            r["vp_draws"], r["vp_gap_max"]))
+        col.label(text="   main panel code: %.2f ms avg, %.2f ms worst "
+                       "(%.0f draws/s)" % (
+                           r["panel_avg"], r["panel_max"], r["panel_n"]))
+        late = r["gap_avg"] - r["want"]
+        if r["tick_avg"] > 0.3 * r["want"]:
+            msg = "Verdict: the poll loop itself is heavy"
+        elif late > 0.5 * r["want"]:
+            msg = "Verdict: Blender is busy between ticks (scene/redraw cost)"
+        else:
+            msg = "Verdict: plugin and timer look healthy"
+        layout.label(text=msg, icon="INFO")

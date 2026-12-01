@@ -1,0 +1,326 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""BlendJoy: pygame / SDL device handling."""
+
+import os
+import subprocess
+import sys
+import time
+
+import bpy
+
+from .common import _eff_source, _redraw_viewports, _rt
+from .profiles import _joy_info
+
+
+# --------------------------------------------------------------------------
+# pygame / device handling
+# --------------------------------------------------------------------------
+
+def _load_pygame():
+    if _rt["pg"] is not None:
+        return _rt["pg"]
+    os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+    os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
+    try:
+        import pygame
+    except Exception as e:  # noqa: BLE001
+        _rt["err"] = (
+            "pygame could not be imported (%s). Bundle the wheel in the "
+            "extension or install pygame-ce into Blender's Python." % e
+        )
+        _rt["pg_missing"] = True
+        return None
+    _rt["pg"] = pygame
+    _rt["pg_missing"] = False
+    return pygame
+
+
+def _modules_dir():
+    return bpy.utils.user_resource("SCRIPTS", path="modules", create=True)
+
+
+def _install_worker(target):
+    """Runs on a background thread: pip install pygame-ce into `target`.
+    Only touches _rt["install"], which the main thread polls."""
+    st = _rt["install"]
+    try:
+        subprocess.run([sys.executable, "-m", "ensurepip"],
+                       capture_output=True, text=True, timeout=180)
+        r = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--upgrade",
+             "--no-input", "--disable-pip-version-check",
+             "--only-binary=:all:", "--target", target, "pygame-ce"],
+            capture_output=True, text=True, timeout=600)
+        if r.returncode == 0:
+            st["state"], st["msg"] = "done", ""
+        else:
+            tail = (r.stderr or r.stdout or "pip failed").strip().splitlines()
+            st["state"] = "error"
+            st["msg"] = tail[-1][:200] if tail else "pip failed"
+    except Exception as e:  # noqa: BLE001
+        st["state"], st["msg"] = "error", str(e)[:200]
+
+
+def _install_poll():
+    """Main-thread timer: wait for the worker, then try the import."""
+    st = _rt["install"]
+    if st["state"] == "running":
+        return 0.5
+    if st["state"] == "done":
+        target = _modules_dir()
+        if target not in sys.path:
+            sys.path.append(target)
+        import importlib
+        importlib.invalidate_caches()
+        _rt["err"] = ""
+        if _load_pygame() is None:
+            st["state"] = "error"
+            st["msg"] = "Installed, but restart Blender to finish."
+    _redraw_viewports()
+    for win in bpy.context.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type == "PROPERTIES":
+                area.tag_redraw()
+    return None
+
+
+def _init():
+    """Initialise SDL joystick support once. Returns pygame or None."""
+    pg = _load_pygame()
+    if pg is None:
+        return None
+    if not _rt["ready"]:
+        old = os.environ.get("SDL_VIDEODRIVER")
+        os.environ["SDL_VIDEODRIVER"] = "dummy"  # no window; event pump only
+        try:
+            pg.display.init()
+            pg.joystick.init()
+            _rt["ready"] = True
+            _rt["err"] = ""
+        except Exception as e:  # noqa: BLE001
+            _rt["err"] = "SDL init failed: %s" % e
+            return None
+        finally:
+            if old is None:
+                os.environ.pop("SDL_VIDEODRIVER", None)
+            else:
+                os.environ["SDL_VIDEODRIVER"] = old
+        _rescan()
+    return pg
+
+
+def _rescan():
+    pg = _rt["pg"]
+    joys = {}
+    if pg is not None and _rt["ready"]:
+        for i in range(pg.joystick.get_count()):
+            try:
+                joys[i] = pg.joystick.Joystick(i)
+            except Exception:  # noqa: BLE001
+                pass
+    _rt["joys"] = joys
+    now = {(i, _joy_info(i)[1]) for i in joys}
+    _rt["pending"].extend(sorted(now - _rt["seen"]))
+    _rt["seen"] = now
+    _rt["need_scan"] = False
+
+
+def _shutdown():
+    pg = _rt["pg"]
+    if pg is not None and _rt["ready"]:
+        try:
+            pg.joystick.quit()
+            pg.display.quit()
+        except Exception:  # noqa: BLE001
+            pass
+    _rt["ready"] = False
+    _rt["joys"] = {}
+    _rt["seen"] = set()
+    _rt["pending"] = []
+    _rt["need_scan"] = True
+
+
+def _snapshot():
+    snap = {}
+    for i, j in _rt["joys"].items():
+        try:
+            snap[i] = (
+                [j.get_axis(a) for a in range(j.get_numaxes())],
+                [j.get_button(b) for b in range(j.get_numbuttons())],
+                [j.get_hat(h) for h in range(j.get_numhats())],
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    return snap
+
+
+_LEARN_AXIS_DELTA = 0.35      # how far an axis must move to be picked up
+_LEARN_BUTTON_GRACE = 0.3     # seconds a button waits for a trigger's axis
+
+
+def _learn(m, key, second=False):
+    """Detect which input the user is moving/pressing and assign it. With
+    `second`, assign the Advanced Input's second input instead."""
+    if m.source == "WAVE" and not second:
+        # A wave generator only needs its start/stop button.
+        found = _detect_button(key)
+        if found is not None:
+            m.device, m.index = found
+            m.learning = False
+        return
+    snap = _snapshot()
+    base = _rt["base"].get(key)
+    if base is None:
+        _rt["base"][key] = snap
+        return
+    # An analog trigger often presses a digital button as well (usually
+    # near the end of its travel). So a button or hat press is not accepted
+    # at once: it waits a moment in case an axis moves too, and the axis
+    # wins. Among axes, the one that moved furthest wins.
+    best = None                       # (delta, device, "AXIS", index)
+    digital = None                    # (device, kind, index)
+    for i, (axes, buttons, hats) in snap.items():
+        b = base.get(i)
+        if b is None:
+            continue
+        for a, v in enumerate(axes):
+            if a < len(b[0]):
+                d = abs(v - b[0][a])
+                if d > _LEARN_AXIS_DELTA and (best is None or d > best[0]):
+                    best = (d, i, "AXIS", a)
+        if digital is not None:
+            continue
+        for k, v in enumerate(buttons):
+            was = b[1][k] if k < len(b[1]) else 0
+            if v and not was:
+                digital = (i, "BUTTON", k)
+                break
+        if digital is None:
+            for k, h in enumerate(hats):
+                was = b[2][k] if k < len(b[2]) else (0, 0)
+                if h[0] and not was[0]:
+                    digital = (i, "HAT_X", k)
+                    break
+                if h[1] and not was[1]:
+                    digital = (i, "HAT_Y", k)
+                    break
+    found = None
+    if best is not None:
+        found = best[1:]
+    else:
+        pend = _rt["learn_pend"].get(key)
+        if pend is None and digital is not None:
+            _rt["learn_pend"][key] = {"found": digital,
+                                      "t0": time.monotonic()}
+        elif pend is not None and (time.monotonic() - pend["t0"]
+                                   >= _LEARN_BUTTON_GRACE):
+            found = pend["found"]
+    if found is not None:
+        dev, kind, idx = found
+        if second:
+            m.device2 = dev
+            m.src2, m.index2 = kind, idx
+            m.learning2 = False
+        else:
+            m.device = dev
+            m.source, m.index = kind, idx
+            m.learning = False
+        _rt["base"].pop(key, None)
+        _rt["learn_pend"].pop(key, None)
+
+
+def _read_raw(source, device, index):
+    """One input's raw value (axes and hats -1..1, buttons 0 or 1), or None
+    if the device or input is unavailable."""
+    j = _rt["joys"].get(device)
+    if j is None:
+        return None
+    try:
+        if source == "AXIS":
+            return float(j.get_axis(index))
+        if source == "BUTTON":
+            return float(j.get_button(index))
+        h = j.get_hat(index)
+        return float(h[0] if source == "HAT_X" else h[1])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _combine(op, a, b, clamp=True):
+    if op == "ADD":
+        v = a + b
+    elif op == "SUBTRACT":
+        v = a - b
+    elif op == "MULTIPLY":
+        v = a * b
+    elif op == "MIN":
+        v = min(a, b)
+    elif op == "MAX":
+        v = max(a, b)
+    else:                                   # AVERAGE
+        v = (a + b) * 0.5
+    return max(-1.0, min(1.0, v)) if clamp else v
+
+
+def _read(m):
+    """Return (value, is_analog) for a mapping or None if unavailable."""
+    a = _read_raw(m.source, m.device, m.index)
+    if a is None:
+        return None
+    if not getattr(m, "adv_input", False):
+        return a, m.source != "BUTTON"
+    b = _read_raw(m.src2, m.device2, m.index2)
+    if b is None:
+        return None
+    return _combine(m.combine, a, b), _eff_source(m) != "BUTTON"
+
+
+def _detect_button(key):
+    """Return (device, button) for the next button press, else None.
+    The first call for a key records the baseline."""
+    snap = _snapshot()
+    base = _rt["base"].get(key)
+    if base is None:
+        _rt["base"][key] = snap
+        return None
+    for i, (_axes, buttons, _hats) in snap.items():
+        b = base.get(i)
+        if b is None:
+            continue
+        for k, v in enumerate(buttons):
+            was = b[1][k] if k < len(b[1]) else 0
+            if v and not was:
+                _rt["base"].pop(key, None)
+                return i, k
+    return None
+
+
+# --------------------------------------------------------------------------
+# Actions: keyframe the driven values, jump frames
+# --------------------------------------------------------------------------
+
+def _detect_input(key):
+    """Return (device, input kind, index) for the next button press or hat
+    direction, else None. The first call for a key records the baseline."""
+    snap = _snapshot()
+    base = _rt["base"].get(key)
+    if base is None:
+        _rt["base"][key] = snap
+        return None
+    for i, (_axes, buttons, hats) in snap.items():
+        b = base.get(i)
+        if b is None:
+            continue
+        for k, v in enumerate(buttons):
+            was = b[1][k] if k < len(b[1]) else 0
+            if v and not was:
+                _rt["base"].pop(key, None)
+                return i, "BUTTON", k
+        for k, h in enumerate(hats):
+            was = b[2][k] if k < len(b[2]) else (0, 0)
+            for axis, val, kind in ((0, 1, "HAT_RIGHT"), (0, -1, "HAT_LEFT"),
+                                    (1, 1, "HAT_UP"), (1, -1, "HAT_DOWN")):
+                if h[axis] == val and was[axis] != val:
+                    _rt["base"].pop(key, None)
+                    return i, kind, k
+    return None
