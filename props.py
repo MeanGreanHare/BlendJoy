@@ -69,6 +69,11 @@ def _degrees_update(self, context):
     src = _eff_source(self)
     if (self.out_min, self.out_max) == _default_range(src, not deg):
         self.out_min, self.out_max = _default_range(src, deg)
+    # Speed 1/s on -1..1 and 90 deg/s on -90..90 both sweep the range in 2 s.
+    if deg and abs(self.rate_speed - 1.0) < 1e-9:
+        self.rate_speed = 90.0
+    elif not deg and abs(self.rate_speed - 90.0) < 1e-9:
+        self.rate_speed = 1.0
 
 
 def _source_update(self, context):
@@ -134,6 +139,44 @@ def _input_annotations(multi):
             ],
             default="FULL",
         ),
+        "axis_mode": EnumProperty(
+            name="Axis Mode",
+            items=[
+                ("ABSOLUTE", "Absolute",
+                 "The stick position sets the value directly"),
+                ("RATE", "Speed",
+                 "The stick position sets how fast the value changes. At the "
+                 "centre the value stays where it is"),
+            ],
+            default="ABSOLUTE",
+        ),
+        "hat_mode": EnumProperty(
+            name="Hat Mode",
+            items=[
+                ("ABSOLUTE", "Absolute",
+                 "The hat position sets the value directly"),
+                ("RATE", "Speed",
+                 "Holding the hat moves the value; releasing it stops"),
+                ("INCREMENT", "Increment",
+                 "Each press steps the value: one direction adds the Step, "
+                 "the other subtracts it, stopping at the Limit"),
+            ],
+            default="ABSOLUTE",
+        ),
+        "rate_tap": BoolProperty(
+            name="Tap Returns to Origin", default=False,
+            description="A short press returns the value to its origin "
+                        "instead of moving it. Holding longer than the Tap "
+                        "Time moves it at the Speed"),
+        "rate_tap_time": FloatProperty(
+            name="Tap Time", default=0.25, min=0.05, soft_max=2.0,
+            subtype="TIME", unit="TIME",
+            description="A press shorter than this counts as a tap"),
+        "rate_speed": FloatProperty(
+            name="Speed", default=1.0, min=0.0, soft_max=1000.0,
+            description="Output units per second at full stick deflection "
+                        "(degrees per second if Degrees is on). The value "
+                        "stops at Output Min / Max"),
         "button_mode": EnumProperty(
             name="Mode",
             items=[
@@ -147,6 +190,9 @@ def _input_annotations(multi):
                 ("STEP", "Increment",
                  "Each press adds the Step to the output until the Limit is "
                  "reached; the next press returns it to zero"),
+                ("RATE", "Speed",
+                 "Holding the button moves the value at the Speed; releasing "
+                 "stops it. Invert moves it the other way"),
             ],
             default="MOMENTARY",
         ),

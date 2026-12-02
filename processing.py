@@ -7,7 +7,7 @@ import time
 
 import bpy
 
-from .common import _eff_source, _out_scale, _rt
+from .common import _eff_source, _is_hat, _mode_of, _out_scale, _rt
 from .devices import _combine, _read
 
 
@@ -225,6 +225,53 @@ def _step_next(val, step, limit):
     return new
 
 
+def _tap_gate(m, key, now, active):
+    """Speed mode with Tap Returns to Origin, for buttons and hats. Returns
+    (may_move, tapped): the value only starts moving once the press has
+    lasted the Tap Time, and a shorter press is a tap on release."""
+    t0 = _rt["tap"].get(key)
+    if active:
+        if t0 is None:
+            t0 = _rt["tap"][key] = now
+        return (now - t0) >= m.rate_tap_time, False
+    if t0 is not None:
+        del _rt["tap"][key]
+        return False, (now - t0) < m.rate_tap_time
+    return False, False
+
+
+def _hat_step(val, step, limit):
+    """One hat press: add the signed step, staying within +-limit."""
+    lim = abs(limit)
+    return min(max(val + step, -lim), lim)
+
+
+def _rate_step(m, key, now, min_change, cur, rate, k, to_origin=False):
+    """Speed mode: the stick sets how fast the value moves, and at the centre
+    it stays put. The running value is kept here, so a slow speed still adds
+    up even when each poll's change is below the min-change filter."""
+    lo, hi = sorted((m.out_min * k, m.out_max * k))
+    last = _rt["rate_t"].get(key)
+    _rt["rate_t"][key] = now
+    dt = 0.0 if last is None else min(max(now - last, 0.0), 0.25)
+    eps = max(1e-6, (hi - lo) * min_change)
+    base = min(max(0.0, lo), hi) if cur is None else cur
+    acc = _rt["rate"].get(key)
+    if acc is None or abs(acc - base) > eps * 1.5 + 1e-6:
+        acc = base                          # something else moved the value
+    acc = min(max(acc + rate * m.rate_speed * k * dt, lo), hi)
+    if to_origin:
+        acc = min(max(0.0, lo), hi)
+    _rt["rate"][key] = acc
+    _rt["pickup"].pop(key, None)            # relative: nothing to pick up
+    if cur is None:
+        return acc, True
+    at_end = acc <= lo or acc >= hi
+    if acc != cur and (at_end or abs(acc - cur) > eps):
+        return acc, True
+    return cur, False
+
+
 def _step_input(m, key, now, min_change, cur, carrier):
     """Run one input (a mapping, or one half of a Multi-Source) through its
     pipeline: read, dead zone, invert, curve, range, then the transition.
@@ -232,6 +279,7 @@ def _step_input(m, key, now, min_change, cur, carrier):
     Returns None when the input holds its value, else (value, changed)."""
     wave = m.source == "WAVE"
     step_goal = None                        # set by Increment buttons
+    rate = None                             # set by axes in Speed mode
     if wave:
         analog = False
         t = _wave_t(m, key, now, carrier)
@@ -254,7 +302,31 @@ def _step_input(m, key, now, min_change, cur, carrier):
             if m.curve != "LINEAR":
                 v = math.copysign(
                     _curve_value(m.curve, m.curve_strength, abs(v)), v)
-            if m.axis_range == "FULL":
+            mode = _mode_of(m)
+            if mode == "STEP" and _is_hat(m):
+                # Hat Increment: each press of a direction is one step.
+                last = _rt["last_btn"].get(key, 0.0)
+                _rt["last_btn"][key] = v
+                val = _rt["step"].get(key, 0.0)
+                if v != 0.0 and v != last:
+                    val = _hat_step(val, math.copysign(abs(m.step_amount), v),
+                                    m.step_limit)
+                    _rt["step"][key] = val
+                step_goal = val * _out_scale(m)
+                t = 0.5
+                _rt["pickup"].pop(key, None)
+            elif mode == "RATE":
+                # Speed mode: the deflection is a velocity. FULL moves both
+                # ways, Positive only up, Negative only down. A hat is -1, 0
+                # or +1.
+                if m.axis_range == "FULL" or _is_hat(m):
+                    rate = v
+                elif m.axis_range == "POSITIVE":
+                    rate = max(0.0, v)
+                else:
+                    rate = -max(0.0, -v)
+                t = 0.5
+            elif m.axis_range == "FULL":
                 t = (v + 1.0) * 0.5
             elif m.axis_range == "POSITIVE":
                 t = max(0.0, v)
@@ -262,7 +334,11 @@ def _step_input(m, key, now, min_change, cur, carrier):
                 t = max(0.0, -v)
         else:
             pressed = v > 0.5
-            if m.button_mode == "STEP":
+            if m.button_mode == "RATE":
+                rate = (-1.0 if m.invert else 1.0) if pressed else 0.0
+                t = 0.5
+                on = False
+            elif m.button_mode == "STEP":
                 last = _rt["last_btn"].get(key, False)
                 _rt["last_btn"][key] = pressed
                 val = _rt["step"].get(key, 0.0)
@@ -283,12 +359,21 @@ def _step_input(m, key, now, min_change, cur, carrier):
                 on = _rt["toggle"].get(key, False)
             else:
                 on = pressed
-            if m.invert and step_goal is None and m.button_mode != "PULSE":
+            if m.invert and step_goal is None and rate is None \
+                    and m.button_mode != "PULSE":
                 on = not on
-            if step_goal is None and m.button_mode != "PULSE":
+            if step_goal is None and rate is None \
+                    and m.button_mode != "PULSE":
                 t = 1.0 if on else 0.0
 
     k = _out_scale(m)
+    if rate is not None:
+        tapped = False
+        if m.rate_tap and _eff_source(m) != "AXIS":
+            ok, tapped = _tap_gate(m, key, now, rate != 0.0)
+            if not ok:
+                rate = 0.0
+        return _rate_step(m, key, now, min_change, cur, rate, k, tapped)
     span = (m.out_max - m.out_min) * k
     goal = m.out_min * k + t * span
     if step_goal is not None:
@@ -379,3 +464,51 @@ def _process_multi(m, key, min_change, carrier):
         carrier[m.name] = result
         return True
     return False
+
+
+def _origin_of(m):
+    """The value an input returns to: zero, kept inside the output range
+    (Speed mode), or the Increment counter's zero."""
+    k = _out_scale(m)
+    lo, hi = sorted((m.out_min * k, m.out_max * k))
+    return min(max(0.0, lo), hi)
+
+
+def _return_origin(sc, m, carrier, side=""):
+    """Send a mapping's Speed / Increment inputs back to their origin.
+    `side` ("A" or "B") limits a Multi-Source to one half.
+    Returns how many inputs were reset."""
+    key = (sc.name, m.name)
+    if m.source == "MULTI":
+        inputs = [(_sub_key(key, "A"), m.sub_a), (_sub_key(key, "B"), m.sub_b)]
+        if side in ("A", "B"):
+            inputs = inputs[0:1] if side == "A" else inputs[1:2]
+    else:
+        inputs = [(key, m)]
+    done = 0
+    for skey, inp in inputs:
+        mode = _mode_of(inp)
+        if mode == "STEP":
+            _rt["step"][skey] = 0.0
+            val = 0.0
+        elif mode == "RATE":
+            val = _origin_of(inp)
+            _rt["rate"][skey] = val
+            _rt["tap"].pop(skey, None)
+        else:
+            continue
+        _rt["out"][skey] = val
+        _rt["ramp"].pop(skey, None)
+        _rt["pickup"].pop(skey, None)
+        if inp is m:
+            carrier[m.name] = val
+        done += 1
+    if done and m.source == "MULTI":
+        a = _rt["out"].get(_sub_key(key, "A"))
+        b = _rt["out"].get(_sub_key(key, "B"))
+        if a is not None and b is not None:
+            res = _combine(m.combine, a, b, clamp=False)
+            _rt["raw"][key] = res
+            _rt["out"][key] = res
+            carrier[m.name] = res
+    return done

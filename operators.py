@@ -14,7 +14,7 @@ from bpy.props import (
 )
 from bpy.types import Operator
 
-from .common import _clear_learning, _driver_path, _rt
+from .common import _carrier, _clear_learning, _driver_path, _rt, _redraw_ui
 from .devices import (
     _init,
     _install_poll,
@@ -38,6 +38,7 @@ from .profiles import (
     _read_profiles,
     _safe_filename,
 )
+from .processing import _return_origin
 from .props import _ACTION_KINDS
 from .drivers import (
     _add_driver,
@@ -545,6 +546,30 @@ class JOYDRIVER_OT_bank_mute(Operator):
     def execute(self, context):
         s = context.scene.joydriver
         s.muted_banks ^= 1 << (max(1, self.bank) - 1)
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_return_origin(Operator):
+    bl_idname = "joydriver.return_origin"
+    bl_label = "Return to Origin"
+    bl_description = ("Send this mapping's value back to its origin: zero "
+                      "(kept inside Output Min / Max) for Speed mode, and "
+                      "the starting zero of the count for Increment")
+
+    side: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        sc = context.scene
+        s = sc.joydriver
+        if not s.mappings:
+            return {"CANCELLED"}
+        m = s.mappings[min(s.active_index, len(s.mappings) - 1)]
+        carrier = _carrier()
+        if carrier is None or not _return_origin(sc, m, carrier, self.side):
+            return {"CANCELLED"}
+        _rt["force_dirty"] = True       # the next tick refreshes the viewports
+        carrier.update_tag()
+        _redraw_ui()
         return {"FINISHED"}
 
 

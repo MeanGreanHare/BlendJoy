@@ -22,6 +22,10 @@ _rt = {
     "pg_missing": False, # pygame import failed: offer the install button
     "install": {"state": "idle", "msg": ""},   # idle/running/done/error
     "step": {},          # (scene, mapping) -> current Increment value
+    "rate": {},          # (scene, mapping) -> accumulated value in Speed mode
+    "rate_t": {},        # (scene, mapping) -> time of the last Speed update
+    "tap": {},           # (scene, mapping) -> press start time (Speed + tap)
+    "force_dirty": False,   # make the next tick refresh drivers + viewports
     "pulse": {},         # (scene, mapping) -> {"phase", "t0"} for Momentary
     "act_last": {},      # (scene, action index) -> was pressed
     "act_next": {},      # (scene, action index) -> time of next auto-repeat
@@ -190,6 +194,26 @@ def _eff_source(m):
     if "HAT_X" in kinds or "HAT_Y" in kinds:
         return "HAT_X"
     return "BUTTON"
+
+
+def _is_hat(m):
+    return _eff_source(m) in ("HAT_X", "HAT_Y")
+
+
+def _mode_of(m):
+    """What an input does with its value: "RATE" (Speed mode: the input sets
+    how fast the value moves), "STEP" (Increment: presses step the value),
+    or None (Absolute / Hold / Toggle / Momentary and so on)."""
+    eff = _eff_source(m)
+    if eff == "AXIS":
+        mode = getattr(m, "axis_mode", "ABSOLUTE")
+    elif eff in ("HAT_X", "HAT_Y"):
+        mode = getattr(m, "hat_mode", "ABSOLUTE")
+    elif eff == "BUTTON":
+        mode = getattr(m, "button_mode", "MOMENTARY")
+    else:
+        return None
+    return {"RATE": "RATE", "INCREMENT": "STEP", "STEP": "STEP"}.get(mode)
 
 
 def _out_scale(m):

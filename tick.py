@@ -119,6 +119,9 @@ def _tick_impl():
     for k in [k for k in _rt["learn_pend"] if k not in learning_keys]:
         del _rt["learn_pend"][k]
 
+    if _rt["force_dirty"]:
+        _rt["force_dirty"] = False
+        dirty = True
     if dirty:
         method = scenes[0].joydriver.update_method
         if method != "REDRAW_ONLY":

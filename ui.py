@@ -7,7 +7,8 @@ import time
 
 from bpy.types import Panel, UIList
 
-from .common import _CARRIER_NAME, _driver_path, _eff_source, _out, _rt
+from .common import (_CARRIER_NAME, _driver_path, _eff_source, _out,
+                     _mode_of, _rt)
 from .processing import _sub_key
 from .profiles import _profile_is_auto
 
@@ -62,7 +63,7 @@ class JOYDRIVER_UL_mappings(UIList):
                  icon="MUTE_IPO_ON" if item.muted else "MUTE_IPO_OFF")
 
 
-def _draw_input(col, s, m, top):
+def _draw_input(col, s, m, top, side=""):
     """Draw the settings of one input below its Source dropdown and Learn
     button. `m` is a mapping, or one half of a Multi-Source mapping; Bank
     and Advanced Input exist only on a mapping (`top`)."""
@@ -107,24 +108,56 @@ def _draw_input(col, s, m, top):
                 row.operator("joydriver.learn", text="", icon="REC",
                              depress=m.learning2).second = True
         col.separator()
+        mode = _mode_of(m)              # "RATE", "STEP" or None
+
+        def origin_button():
+            col.operator("joydriver.return_origin",
+                         icon="LOOP_BACK").side = side
+
+        def speed_props(digital):
+            col.prop(m, "rate_speed")
+            if digital:
+                col.prop(m, "rate_tap")
+                if m.rate_tap:
+                    col.prop(m, "rate_tap_time")
+            origin_button()
+
+        def step_props():
+            col.prop(m, "step_amount")
+            col.prop(m, "step_limit")
+            origin_button()
+
         if eff == "BUTTON":
             col.prop(m, "button_mode")
-            if m.button_mode == "STEP":
-                col.prop(m, "step_amount")
-                col.prop(m, "step_limit")
+            if mode == "STEP":
+                step_props()
+            elif mode == "RATE":
+                speed_props(True)
             elif m.button_mode == "PULSE":
                 col.prop(m, "pulse_hold")
         else:
-            col.prop(m, "deadzone")
-            col.prop(m, "axis_range")
             if eff == "AXIS":
+                col.prop(m, "axis_mode")
+            elif eff in ("HAT_X", "HAT_Y"):
+                col.prop(m, "hat_mode")
+            if mode == "STEP":
+                step_props()
+            elif mode == "RATE":
+                speed_props(eff != "AXIS")
+            if mode != "STEP":
+                col.prop(m, "deadzone")
+                col.prop(m, "axis_range")
+            if eff == "AXIS" and mode is None:
                 col.prop(m, "curve")
                 if m.curve != "LINEAR":
                     col.prop(m, "curve_strength")
-        if not (eff == "BUTTON" and m.button_mode in {"STEP", "PULSE"}):
+        if not (eff == "BUTTON" and m.button_mode in {"STEP", "PULSE"}) \
+                and not (mode == "STEP"):
             col.prop(m, "invert")
         col.separator()
-        if eff == "AXIS":
+        if mode == "RATE":
+            pass                    # Speed mode has no transition to tune
+        elif eff == "AXIS":
             col.prop(m, "smoothing")
         else:
             col.prop(m, "transition")
@@ -135,10 +168,65 @@ def _draw_input(col, s, m, top):
             else:
                 col.prop(m, "smoothing")
     col.separator()
-    if not (eff == "BUTTON" and m.button_mode == "STEP"):
+    if _mode_of(m) != "STEP":
         col.prop(m, "out_min")
         col.prop(m, "out_max")
     col.prop(m, "out_degrees")
+
+
+def _draw_banks(layout, s):
+    """Bank selection with a mute toggle under each bank, Mute Inactive
+    Banks, pickup and the bank switch buttons. A collapsible section drawn
+    inside the main panel, directly above the mapping list."""
+    if hasattr(layout, "panel"):
+        header, body = layout.panel("joydriver_banks", default_closed=True)
+    else:                                       # very old Blender
+        header, body = layout.row(), layout.box()
+    header.label(text="Banks" if s.bank_count < 2 else
+                 "Banks  (active %d of %d)" % (s.active_bank, s.bank_count),
+                 icon="MOD_ARRAY")
+    if body is None:
+        return
+    body.use_property_split = True
+    body.use_property_decorate = False
+    body.prop(s, "bank_count")
+    row = body.row(align=True)
+    for b in range(1, s.bank_count + 1):
+        muted = bool(s.muted_banks & (1 << (b - 1)))
+        c = row.column(align=True)
+        c.operator("joydriver.bank_set", text=str(b),
+                   depress=(b == s.active_bank)).bank = b
+        c.operator("joydriver.bank_mute", text="", depress=muted,
+                   icon="MUTE_IPO_ON" if muted else "MUTE_IPO_OFF"
+                   ).bank = b
+    body.label(text="Speaker under a bank: mute its drivers (keyframes play)")
+    body.prop(s, "mute_inactive_banks")
+    body.prop(s, "pickup")
+
+    body.separator()
+    row = body.row()
+    row.label(text="Bank Switch Buttons")
+    row.operator("joydriver.bank_switch_add", text="", icon="ADD")
+    if not s.bank_switches:
+        body.label(text="Press + then a joystick button to add one")
+    for i, sw in enumerate(s.bank_switches):
+        box = body.box()
+        row = box.row(align=True)
+        if sw.learning:
+            row.label(text="Press a button...", icon="REC")
+        else:
+            row.label(text="Dev%d  Button %d" % (sw.device, sw.button))
+        op = row.operator("joydriver.bank_switch_learn", text="Learn",
+                          depress=sw.learning)
+        op.index = i
+        op = row.operator("joydriver.bank_switch_remove", text="", icon="X")
+        op.index = i
+        col = box.column()
+        col.prop(sw, "device")
+        col.prop(sw, "button")
+        col.prop(sw, "mode")
+        if sw.mode in {"SELECT", "MOMENTARY"}:
+            col.prop(sw, "target")
 
 
 class JOYDRIVER_PT_main(Panel):
@@ -211,9 +299,7 @@ class JOYDRIVER_PT_main(Panel):
         col.prop(s, "force_update")
 
 
-        if s.bank_count > 1:
-            layout.label(text="Active bank: %d of %d" % (
-                s.active_bank, s.bank_count), icon="MOD_ARRAY")
+        _draw_banks(layout, s)
 
         # Mapping list
         row = layout.row()
@@ -252,7 +338,7 @@ class JOYDRIVER_PT_main(Panel):
                     text="Listening..." if sub.learning else "Learn Input",
                     icon="REC", depress=sub.learning)
                 op.side = tag
-                _draw_input(side, s, sub, False)
+                _draw_input(side, s, sub, False, tag)
             col = box.column()
             col.separator()
             va = _rt["out"].get(_sub_key(key, "A"))
@@ -283,57 +369,6 @@ class JOYDRIVER_PT_main(Panel):
         row = box.row()
         row.label(text="Path: " + _driver_path(m.name))
         row.operator("joydriver.copy_path", text="", icon="COPYDOWN")
-
-
-class JOYDRIVER_PT_banks(Panel):
-    bl_label = "Banks"
-    bl_idname = "JOYDRIVER_PT_banks"
-    bl_space_type = "PROPERTIES"
-    bl_region_type = "WINDOW"
-    bl_context = "scene"
-    bl_parent_id = "JOYDRIVER_PT_main"
-    bl_order = 0
-    bl_options = {"DEFAULT_CLOSED"}
-
-    def draw(self, context):
-        layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        s = context.scene.joydriver
-
-        layout.prop(s, "bank_count")
-        row = layout.row(align=True)
-        for b in range(1, s.bank_count + 1):
-            op = row.operator("joydriver.bank_set", text=str(b),
-                              depress=(b == s.active_bank))
-            op.bank = b
-        layout.prop(s, "pickup")
-
-        layout.separator()
-        row = layout.row()
-        row.label(text="Bank Switch Buttons")
-        row.operator("joydriver.bank_switch_add", text="", icon="ADD")
-        if not s.bank_switches:
-            layout.label(text="Press + then a joystick button to add one")
-        for i, sw in enumerate(s.bank_switches):
-            box = layout.box()
-            row = box.row(align=True)
-            if sw.learning:
-                row.label(text="Press a button...", icon="REC")
-            else:
-                row.label(text="Dev%d  Button %d" % (sw.device, sw.button))
-            op = row.operator("joydriver.bank_switch_learn", text="Learn",
-                              depress=sw.learning)
-            op.index = i
-            op = row.operator("joydriver.bank_switch_remove", text="",
-                              icon="X")
-            op.index = i
-            col = box.column()
-            col.prop(sw, "device")
-            col.prop(sw, "button")
-            col.prop(sw, "mode")
-            if sw.mode in {"SELECT", "MOMENTARY"}:
-                col.prop(sw, "target")
 
 
 class JOYDRIVER_PT_actions(Panel):
@@ -371,17 +406,8 @@ class JOYDRIVER_PT_actions(Panel):
         op = row.operator("joydriver.action_add", text="Mute",
                           icon="MUTE_IPO_ON")
         op.kind = "MUTE"
-        box = layout.box()
-        box.label(text="Selective mute")
-        box.prop(s, "mute_inactive_banks")
-        if s.bank_count > 1:
-            row = box.row(align=True)
-            row.label(text="Mute banks:")
-            for b in range(1, s.bank_count + 1):
-                row.operator("joydriver.bank_mute", text=str(b),
-                             depress=bool(s.muted_banks & (1 << (b - 1)))
-                             ).bank = b
-        box.label(text="One mapping: the speaker icon in its list row")
+        layout.label(text="Mute a bank or Mute Inactive Banks: Banks section."
+                     "  One mapping: speaker in its list row.")
         if _rt["act_msg"]:
             layout.label(text=_rt["act_msg"], icon="INFO")
         if not s.actions:

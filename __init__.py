@@ -54,6 +54,7 @@ from .operators import (
     JOYDRIVER_OT_action_learn,
     JOYDRIVER_OT_action_remove,
     JOYDRIVER_OT_bank_mute,
+    JOYDRIVER_OT_return_origin,
     JOYDRIVER_OT_bank_set,
     JOYDRIVER_OT_bank_switch_add,
     JOYDRIVER_OT_bank_switch_learn,
@@ -77,7 +78,6 @@ from .operators import (
 )
 from .ui import (
     JOYDRIVER_PT_actions,
-    JOYDRIVER_PT_banks,
     JOYDRIVER_PT_main,
     JOYDRIVER_PT_monitor,
     JOYDRIVER_PT_profiles,
@@ -110,6 +110,7 @@ _classes = (
     JOYDRIVER_OT_profile_set_auto,
     JOYDRIVER_OT_profile_open_folder,
     JOYDRIVER_OT_bank_mute,
+    JOYDRIVER_OT_return_origin,
     JOYDRIVER_OT_bank_set,
     JOYDRIVER_OT_bank_switch_add,
     JOYDRIVER_OT_bank_switch_remove,
@@ -121,7 +122,6 @@ _classes = (
     JOYDRIVER_OT_record_toggle,
     JOYDRIVER_UL_mappings,
     JOYDRIVER_PT_main,
-    JOYDRIVER_PT_banks,
     JOYDRIVER_PT_actions,
     JOYDRIVER_PT_profiles,
     JOYDRIVER_PT_monitor,
@@ -137,6 +137,10 @@ def _on_load(*_args):
     _rt["toggle"] = {}
     _rt["last_btn"] = {}
     _rt["step"] = {}
+    _rt["rate"] = {}
+    _rt["rate_t"] = {}
+    _rt["tap"] = {}
+    _rt["force_dirty"] = False
     _rt["pulse"] = {}
     _rt["act_last"] = {}
     _rt["act_next"] = {}
