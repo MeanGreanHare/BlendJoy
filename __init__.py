@@ -9,6 +9,8 @@ pointing at it, so no Python scripting or auto-run is needed.
 
 Modules, lowest layer first:
     common      shared runtime state, constants, carrier helpers
+    icons       custom list icons (PNG, and SVG via a converter)
+    linuxinput  Wii Remote parts read directly through Linux evdev
     drivers     driver creation helpers
     profiles    controller profiles (JSON files)
     devices     pygame / SDL device handling and input learning
@@ -27,7 +29,7 @@ import sys
 
 # Blender keeps submodules cached when an extension is disabled and enabled
 # again, so reload them (lowest layer first) to pick up code changes.
-_SUBMODULES = ("common", "drivers", "profiles", "devices", "processing",
+_SUBMODULES = ("common", "icons", "linuxinput", "drivers", "profiles", "devices", "processing",
                "banks", "keying", "migrations", "props", "tick",
                "operators", "ui")
 for _name in _SUBMODULES:
@@ -41,6 +43,7 @@ from bpy.props import PointerProperty
 
 from .common import _rt
 from .devices import _shutdown
+from .icons import register_icons, unregister_icons
 from .props import (
     JOYDRIVER_Action,
     JOYDRIVER_BankSwitch,
@@ -81,7 +84,6 @@ from .ui import (
     JOYDRIVER_PT_main,
     JOYDRIVER_PT_monitor,
     JOYDRIVER_PT_profiles,
-    JOYDRIVER_PT_stats,
     JOYDRIVER_UL_mappings,
 )
 
@@ -125,7 +127,6 @@ _classes = (
     JOYDRIVER_PT_actions,
     JOYDRIVER_PT_profiles,
     JOYDRIVER_PT_monitor,
-    JOYDRIVER_PT_stats,
 )
 
 
@@ -155,8 +156,22 @@ def _on_load(*_args):
 
 
 def register():
-    for c in _classes:
-        bpy.utils.register_class(c)
+    register_icons()
+    done = []
+    try:
+        for c in _classes:
+            bpy.utils.register_class(c)
+            done.append(c)
+    except Exception:
+        # Undo what was registered, so a failed enable leaves nothing
+        # behind (and the preview collection is released).
+        for c in reversed(done):
+            try:
+                bpy.utils.unregister_class(c)
+            except Exception:  # noqa: BLE001
+                pass
+        unregister_icons()
+        raise
     bpy.types.Scene.joydriver = PointerProperty(type=JOYDRIVER_Settings)
     bpy.types.UI_MT_button_context_menu.append(_context_menu)
     if _on_load not in bpy.app.handlers.load_post:
@@ -185,4 +200,5 @@ def unregister():
     del bpy.types.Scene.joydriver
     for c in reversed(_classes):
         bpy.utils.unregister_class(c)
+    unregister_icons()
     _shutdown()

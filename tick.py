@@ -5,8 +5,10 @@ import time
 
 import bpy
 
-from .common import _carrier, _redraw_ui, _redraw_viewports, _rt
+from .common import _carrier, _guarded, _log_error, _redraw_ui, _redraw_viewports, _rt
+from . import linuxinput
 from .devices import _init, _learn, _rescan, _shutdown
+from .icons import _icons_poll
 from .processing import _process, _sub_key, _wave_state
 from .banks import _learn_switch, _process_switches
 from .keying import _learn_action, _process_actions, _record_tick
@@ -17,6 +19,7 @@ from .profiles import _auto_apply
 _draw_handles = []
 
 
+@_guarded("the viewport counter")
 def _vp_draw_cb():
     """Runs inside every 3D viewport redraw; only counts, draws nothing."""
     st = _rt["stats"]
@@ -31,6 +34,7 @@ def _vp_draw_cb():
 
 
 def _tick_impl():
+    _icons_poll()           # redraw after a background SVG conversion
     if not _rt["migrated"]:
         _rt["migrated"] = True
         _migrate_legacy_drivers()
@@ -53,6 +57,8 @@ def _tick_impl():
     if pg is None:
         return 1.0
 
+    if linuxinput.devices_changed():
+        _rt["need_scan"] = True     # a Wii part was plugged in or removed
     if _rt["need_scan"]:
         _rescan()
 
@@ -61,6 +67,8 @@ def _tick_impl():
         if ev.type in (pg.JOYDEVICEADDED, pg.JOYDEVICEREMOVED):
             _rescan()
 
+    if linuxinput.poll_all():
+        _rt["need_scan"] = True
     _auto_apply(scenes)
 
     learning_keys = set()
@@ -219,4 +227,5 @@ def _tick():
         return interval
     except Exception as e:  # noqa: BLE001
         _rt["err"] = "Poll error: %s" % e
+        _log_error("the poll loop")
         return 1.0

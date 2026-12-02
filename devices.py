@@ -8,6 +8,7 @@ import time
 
 import bpy
 
+from . import linuxinput
 from .common import _eff_source, _redraw_viewports, _rt
 from .profiles import _joy_info
 
@@ -112,12 +113,25 @@ def _init():
 def _rescan():
     pg = _rt["pg"]
     joys = {}
+    # Wii Remote parts (buttons, accelerometer, gyro, Nunchuk) that SDL
+    # can't show are read directly through evdev, on Linux.
+    try:
+        extra = linuxinput.scan()
+    except Exception:  # noqa: BLE001
+        extra = []
     if pg is not None and _rt["ready"]:
         for i in range(pg.joystick.get_count()):
             try:
-                joys[i] = pg.joystick.Joystick(i)
+                j = pg.joystick.Joystick(i)
+                if extra and linuxinput.hides(j.get_name()):
+                    continue            # the evdev copy has more inputs
+                joys[i] = j
             except Exception:  # noqa: BLE001
                 pass
+    nxt = max(joys) + 1 if joys else 0
+    for dev in extra:
+        joys[nxt] = dev
+        nxt += 1
     _rt["joys"] = joys
     now = {(i, _joy_info(i)[1]) for i in joys}
     _rt["pending"].extend(sorted(now - _rt["seen"]))
@@ -126,6 +140,7 @@ def _rescan():
 
 
 def _shutdown():
+    linuxinput.shutdown()
     pg = _rt["pg"]
     if pg is not None and _rt["ready"]:
         try:
