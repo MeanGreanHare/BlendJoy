@@ -30,30 +30,24 @@ See [`BlendJoy_Guide.txt`](BlendJoy_Guide.txt) for the full user guide.
 
 ## Installation
 
+1. On the Github page, click Code, and then Download Zip
+2. Drag the downloaded Zip folder into Blender and activate
+3. The add-on appears under the Scene section in the Properties view.
+4. Check the box for the add-on.
+5. A red button will appear if Pygame-ce is missing.  Click that to install it, and then restart Blender.
+
+## Advanced installation (ignore if the above worked)
 1. Get pygame-ce into Blender, using any of these methods:
-   - **Install button:** enable BlendJoy's checkbox in the panel; if pygame-ce is missing, click **Install pygame-ce** (needs internet, downloads from PyPI).
-   - **Bundled wheel:** download the pygame-ce wheel (`pygame_ce-...whl`) for your Blender's Python version and platform into `wheels/`, and make sure the file names match the `wheels` list in `blender_manifest.toml`. Check Blender's Python with `import sys; print(sys.version)` (Python 3.13 uses the `cp313` wheels).
-   - **Install into Blender's Python:** in Blender's Python Console:
-
-     ```python
-     import subprocess, sys, bpy
-     target = bpy.utils.user_resource('SCRIPTS', path="modules", create=True)
-     subprocess.check_call([sys.executable, "-m", "ensurepip"])
-     subprocess.check_call([sys.executable, "-m", "pip", "install",
-                            "pygame-ce", "--target", target])
-     ```
-
-     then restart Blender. Do not have both `pygame` and `pygame-ce` installed; remove one. If you use this method, remove the `wheels` entry from `blender_manifest.toml`.
-2. Build the extension from this folder:
-
-   ```
-   blender --command extension build
-   ```
-
-   Or simply zip the folder contents.
+- **Install button:** enable BlendJoy's checkbox in the panel; if pygame-ce is missing, click **Install pygame-ce** (needs internet, downloads from PyPI).
+- **Bundled wheel:** download the pygame-ce wheel (`pygame_ce-...whl`) for your Blender's Python version and platform into `wheels/`, and make sure the file names match the `wheels` list in `blender_manifest.toml`. Check Blender's Python with `import sys; print(sys.version)` (Python 3.13 uses the `cp313` wheels).
+@@ -53,6 +60,7 @@ See [`BlendJoy_Guide.txt`](BlendJoy_Guide.txt) for the full user guide.
+  Or simply zip the folder contents.
 3. In Blender: **Preferences > Get Extensions > Install from Disk**, and choose the zip.
 
+## Note
+
 On Linux, Blender needs read access to `/dev/input/*`. If no devices appear, add your user to the `input` group or add a udev rule. Flatpak and Snap builds usually block device access.
+To use the Wii Motion Plus gyroscope, you need read access to /dev/input/event*. If it's missing, the Devices box says "No read access". The usual fix is `sudo usermod -aG input $USER`
 
 ## Quick start
 
