@@ -7,7 +7,7 @@ import time
 
 import bpy
 
-from .common import _carrier, _iter_ids, _redraw_ui, _rt
+from .common import _carrier, _iter_ids, _mute_for, _redraw_ui, _rt
 from .devices import _detect_input
 
 
@@ -136,6 +136,41 @@ def _key_one(idb, fc, frame, depsgraph=None, val=None):
         fc.mute = was
 
 
+def _path_name(path):
+    """The mapping name in a driver path like ["Name"], else None."""
+    m = re.match(r'^\[("(?:[^"\\]|\\.)*")\]$', path or "")
+    if not m:
+        return None
+    try:
+        return ast.literal_eval(m.group(1))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_mutes(sc):
+    """Set each BlendJoy driver's mute from the global switch, its mapping's
+    own Mute, and the bank mutes. Drivers whose mapping is not found follow
+    the global switch only."""
+    s = sc.joydriver
+    carrier = _carrier()
+    by_name = {m.name: m for m in s.mappings}
+    total = muted = 0
+    for _idb, fc in _find_driven(carrier):
+        name = None
+        for var in fc.driver.variables:
+            for t in var.targets:
+                if t.id is not None and t.id == carrier:
+                    name = _path_name(getattr(t, "data_path", ""))
+        m = by_name.get(name)
+        want = s.drivers_muted if m is None else _mute_for(s, m)
+        if fc.mute != want:
+            fc.mute = want
+        total += 1
+        muted += bool(want)
+    _rt["act_msg"] = "%d of %d BlendJoy driver(s) muted" % (muted, total)
+    _redraw_ui()
+
+
 def _key_driven(sc):
     """Insert a keyframe at the current frame for every property that a
     BlendJoy driver controls. Returns (keyed, failed)."""
@@ -148,14 +183,19 @@ def _key_driven(sc):
         depsgraph = None
     frame = sc.frame_current
     keyed = failed = 0
+    skipped = 0
     for idb, fc in _find_driven(_carrier()):
+        if fc.mute:
+            skipped += 1                # not live: its value is not driven
+            continue
         if _key_one(idb, fc, frame, depsgraph):
             keyed += 1
         else:
             failed += 1
     if keyed or failed:
-        _rt["act_msg"] = "Frame %d: keyed %d value(s)%s" % (
-            frame, keyed, ", %d failed" % failed if failed else "")
+        _rt["act_msg"] = "Frame %d: keyed %d value(s)%s%s" % (
+            frame, keyed, ", %d failed" % failed if failed else "",
+            ", %d muted skipped" % skipped if skipped else "")
     else:
         _rt["act_msg"] = ("No properties are driven by BlendJoy yet "
                           "(right-click a property > Drive with Joystick)")
@@ -229,6 +269,8 @@ def _record_tick(sc):
         return
     for idb, fc in r["driven"]:
         try:
+            if fc.mute:
+                continue                  # muted drivers are not live
             ident = (idb.name, type(idb).__name__, fc.data_path,
                      fc.array_index)
             val = _driven_value(idb, fc, depsgraph)
@@ -249,7 +291,15 @@ def _record_tick(sc):
 
 def _run_action(sc, a):
     if a.kind == "MUTE":
-        sc.joydriver.drivers_muted = not sc.joydriver.drivers_muted
+        s = sc.joydriver
+        if a.mute_target == "BANK":
+            s.muted_banks ^= 1 << (max(1, a.mute_bank) - 1)
+        elif a.mute_target == "MAPPING":
+            m = s.mappings.get(a.mute_mapping)
+            if m is not None:
+                m.muted = not m.muted
+        else:
+            s.drivers_muted = not s.drivers_muted
     elif a.kind == "KEY":
         _key_driven(sc)
         if a.advance:

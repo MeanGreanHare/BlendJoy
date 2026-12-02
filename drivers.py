@@ -5,7 +5,7 @@ import re
 
 import bpy
 
-from .common import _carrier, _driver_path, _rt
+from .common import _carrier, _driver_path, _mute_for, _rt
 
 
 # --------------------------------------------------------------------------
@@ -92,7 +92,9 @@ def _add_driver(idb, path, prop, scene, mapping_name, index=-1):
     fcurves = [res] if isinstance(res, bpy.types.FCurve) else list(res)
 
     for fc in fcurves:
-        fc.mute = scene.joydriver.drivers_muted
+        m = scene.joydriver.mappings.get(mapping_name)
+        fc.mute = (_mute_for(scene.joydriver, m) if m is not None
+                   else scene.joydriver.drivers_muted)
         for mod in list(fc.modifiers):
             fc.modifiers.remove(mod)
         drv = fc.driver

@@ -16,11 +16,10 @@ from .common import (
     _carrier,
     _default_range,
     _eff_source,
-    _redraw_ui,
     _rewrite_driver_paths,
     _rt,
 )
-from .keying import _find_driven
+from .keying import _apply_mutes
 from .profiles import _device_items, _profile_items
 
 
@@ -87,6 +86,12 @@ def _source_update(self, context):
             self.out_min, self.out_max = _default_range(
                 new, self.out_degrees)
         self.prev_source = new
+
+
+def _mutes_update(self, context):
+    """Re-apply every mute switch (all, per mapping, per bank) to the
+    BlendJoy drivers so keyframes can play back where a driver is muted."""
+    _apply_mutes(context.scene)
 
 
 def _source_items(multi):
@@ -286,8 +291,12 @@ def _mapping_annotations():
     return {
         "name": StringProperty(name="Name", default="Input", update=_name_update),
         "prev_name": StringProperty(options={"HIDDEN"}),
+        "muted": BoolProperty(
+            name="Mute Driver", default=False, update=_mutes_update,
+            description="Mute this mapping's drivers so keyframes on the "
+                        "driven properties play back"),
         "bank": IntProperty(
-            name="Bank", min=0, max=16, default=0,
+            name="Bank", min=0, max=16, default=0, update=_mutes_update,
             description=("0 = active in every bank. Otherwise only active "
                          "while that bank is selected; it holds its last value "
                          "when the bank is inactive")),
@@ -346,24 +355,14 @@ _BANK_MODES = [
 ]
 
 
-def _muted_update(self, context):
-    """Mute or unmute every BlendJoy driver so keyframes can play back."""
-    n = 0
-    for _idb, fc in _find_driven(_carrier()):
-        fc.mute = self.drivers_muted
-        n += 1
-    _rt["act_msg"] = "%s %d driver(s)" % (
-        "Muted" if self.drivers_muted else "Unmuted", n)
-    _redraw_ui()
-
-
 _ACTION_KINDS = [
     ("KEY", "Keyframe Values",
      "Insert a keyframe at the current frame for every property driven by "
      "BlendJoy"),
     ("STEP", "Jump Frames", "Move the current frame by a set amount"),
-    ("MUTE", "Toggle Drivers",
-     "Switch BlendJoy drivers off (so keyframes play) or back on"),
+    ("MUTE", "Toggle Mute",
+     "Mute or unmute BlendJoy drivers (all, one bank, or one mapping) so "
+     "keyframes play back"),
 ]
 _ACTION_INPUTS = [
     ("BUTTON", "Button", ""),
@@ -406,6 +405,13 @@ class JOYDRIVER_Action(PropertyGroup):
     repeat: BoolProperty(
         name="Repeat While Held", default=False,
         description="Keep jumping while the input is held down")
+    mute_target: EnumProperty(
+        name="Mute", default="ALL",
+        items=[("ALL", "All Drivers", ""),
+               ("BANK", "One Bank", ""),
+               ("MAPPING", "One Mapping", "")])
+    mute_bank: IntProperty(name="Bank", default=1, min=1, max=16)
+    mute_mapping: StringProperty(name="Mapping")
     learning: BoolProperty(name="Learning", default=False)
 
 
@@ -462,9 +468,18 @@ class JOYDRIVER_Settings(PropertyGroup):
     active_bank: IntProperty(name="Active Bank", default=1, min=1, max=16)
     bank_switches: CollectionProperty(type=JOYDRIVER_BankSwitch)
     drivers_muted: BoolProperty(
-        name="Mute Drivers", default=False, update=_muted_update,
+        name="Mute Drivers", default=False, update=_mutes_update,
         description="Mute every BlendJoy driver. Drivers override "
                     "keyframes, so mute them to play back what you keyed")
+    muted_banks: IntProperty(
+        name="Muted Banks", default=0, min=0, options={"HIDDEN"},
+        update=_mutes_update,
+        description="Bit mask of the banks whose drivers are muted")
+    mute_inactive_banks: BoolProperty(
+        name="Mute Inactive Banks", default=False, update=_mutes_update,
+        description="Mute the drivers of every bank except the active one, "
+                    "so the active bank stays live while the rest play "
+                    "back their keyframes")
     actions: CollectionProperty(type=JOYDRIVER_Action)
     pickup: BoolProperty(
         name="Avoid Jumps", default=False,

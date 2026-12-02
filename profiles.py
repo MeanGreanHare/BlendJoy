@@ -17,6 +17,7 @@ from .drivers import _new_mapping
 # --------------------------------------------------------------------------
 
 _ACTION_FIELDS = ("kind", "input", "index", "frames", "advance", "repeat",
+                  "mute_target", "mute_bank", "mute_mapping",
                   "rec_enabled", "long_time", "rec_min_change",
                   "rec_interval")
 

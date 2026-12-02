@@ -535,6 +535,19 @@ class JOYDRIVER_OT_record_toggle(Operator):
         return {"FINISHED"}
 
 
+class JOYDRIVER_OT_bank_mute(Operator):
+    bl_idname = "joydriver.bank_mute"
+    bl_label = "Mute Bank"
+    bl_description = "Mute or unmute the drivers of this bank"
+
+    bank: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        s.muted_banks ^= 1 << (max(1, self.bank) - 1)
+        return {"FINISHED"}
+
+
 class JOYDRIVER_OT_key_driven(Operator):
     bl_idname = "joydriver.key_driven"
     bl_label = "Keyframe Driven Values Now"

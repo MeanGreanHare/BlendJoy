@@ -153,6 +153,22 @@ _DEFAULT_RANGE = {"AXIS": (-1.0, 1.0), "HAT_X": (-1.0, 1.0),
                   "BUTTON": (0.0, 1.0)}
 
 
+def _mute_for(s, m):
+    """Whether the driver(s) of mapping `m` should be muted: everything
+    muted, this mapping muted, its bank muted, or (when that option is on)
+    its bank is not the active one. A mapping in bank 0 (every bank) is
+    never muted by a bank rule."""
+    if s.drivers_muted or m.muted:
+        return True
+    b = m.bank
+    if b > 0:
+        if s.muted_banks & (1 << (b - 1)):
+            return True
+        if s.mute_inactive_banks and b != s.active_bank:
+            return True
+    return False
+
+
 def _clear_learning(s):
     """Stop every Learn that is waiting for input."""
     for m in s.mappings:

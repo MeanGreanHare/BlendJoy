@@ -58,6 +58,8 @@ class JOYDRIVER_UL_mappings(UIList):
                         _SRC_SHORT[item.src2], item.index2)
                 row.label(text=text)
         row.label(text="%+.3f" % _out(item.id_data.name, item))
+        row.prop(item, "muted", text="", emboss=False,
+                 icon="MUTE_IPO_ON" if item.muted else "MUTE_IPO_OFF")
 
 
 def _draw_input(col, s, m, top):
@@ -369,6 +371,17 @@ class JOYDRIVER_PT_actions(Panel):
         op = row.operator("joydriver.action_add", text="Mute",
                           icon="MUTE_IPO_ON")
         op.kind = "MUTE"
+        box = layout.box()
+        box.label(text="Selective mute")
+        box.prop(s, "mute_inactive_banks")
+        if s.bank_count > 1:
+            row = box.row(align=True)
+            row.label(text="Mute banks:")
+            for b in range(1, s.bank_count + 1):
+                row.operator("joydriver.bank_mute", text=str(b),
+                             depress=bool(s.muted_banks & (1 << (b - 1)))
+                             ).bank = b
+        box.label(text="One mapping: the speaker icon in its list row")
         if _rt["act_msg"]:
             layout.label(text=_rt["act_msg"], icon="INFO")
         if not s.actions:
@@ -380,8 +393,13 @@ class JOYDRIVER_PT_actions(Panel):
                 row.label(text="Press a button or hat...", icon="REC")
             else:
                 what = ("Keyframe values" if a.kind == "KEY"
-                        else "Toggle drivers" if a.kind == "MUTE"
-                        else "Jump %+d frames" % a.frames)
+                        else "Jump %+d frames" % a.frames
+                        if a.kind == "STEP"
+                        else "Mute bank %d" % a.mute_bank
+                        if a.mute_target == "BANK"
+                        else "Mute %s" % (a.mute_mapping or "mapping")
+                        if a.mute_target == "MAPPING"
+                        else "Mute all drivers")
                 row.label(text="%s  (Dev%d %s %d)" % (
                     what, a.device,
                     "Btn" if a.input == "BUTTON" else
@@ -413,6 +431,12 @@ class JOYDRIVER_PT_actions(Panel):
                         icon="REC" if armed else "RADIOBUT_OFF",
                         depress=armed)
                     op.index = i
+            elif a.kind == "MUTE":
+                col.prop(a, "mute_target")
+                if a.mute_target == "BANK":
+                    col.prop(a, "mute_bank")
+                elif a.mute_target == "MAPPING":
+                    col.prop_search(a, "mute_mapping", s, "mappings")
             elif a.kind == "STEP":
                 col.prop(a, "frames")
                 col.prop(a, "repeat")

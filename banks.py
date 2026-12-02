@@ -3,6 +3,7 @@
 
 from .common import _eff_source, _redraw_ui, _rt
 from .devices import _detect_button
+from .keying import _apply_mutes
 
 
 def _set_bank(sc, new):
@@ -12,6 +13,8 @@ def _set_bank(sc, new):
     if new == s.active_bank:
         return
     s.active_bank = new
+    if s.mute_inactive_banks:
+        _apply_mutes(sc)
     if s.pickup:
         for m in s.mappings:
             if (m.bank == new and
