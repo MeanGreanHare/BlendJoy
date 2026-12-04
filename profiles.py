@@ -8,7 +8,7 @@ import time
 
 import bpy
 
-from .common import _redraw_ui, _rt
+from .common import _pad_items, _redraw_ui, _rt
 from .drivers import _new_mapping
 
 
@@ -23,7 +23,7 @@ _ACTION_FIELDS = ("kind", "input", "index", "frames", "advance", "repeat",
 
 # adv_input .. combine come right after "index" so their update callbacks
 # settle before the saved output range is applied.
-_PROFILE_FIELDS = ("name", "source", "index", "adv_input", "src2", "index2",
+_PROFILE_FIELDS = ("name", "icon_path", "source", "index", "adv_input", "src2", "index2",
                    "combine", "deadzone", "invert",
                    "axis_range", "axis_mode", "hat_mode", "button_mode", "out_min", "out_max",
                    "out_degrees", "rate_speed", "rate_tap", "rate_tap_time", "pulse_hold", "step_amount", "step_limit", "smoothing", "bank", "curve", "curve_strength",
@@ -185,13 +185,41 @@ def _profile_is_auto(stem):
     return bool(guid) and c["auto"].get(guid) == stem
 
 
+def _upgrade_profile(data):
+    """Profiles saved before numbers started at 1 count devices, axes, buttons
+    and hats from 0. They have no "idx_base" marker: shift them up by one."""
+    if data.get("idx_base") == 1:
+        return data
+
+    def bump(d, *keys):
+        for k in keys:
+            if isinstance(d.get(k), int) and not isinstance(d.get(k), bool):
+                d[k] += 1
+
+    for entry in data.get("mappings", []):
+        if not isinstance(entry, dict):
+            continue
+        bump(entry, "index", "index2", "device2", "wave_gate_button")
+        for tag in ("sub_a", "sub_b"):
+            if isinstance(entry.get(tag), dict):
+                bump(entry[tag], "index", "device")
+    for entry in data.get("bank_switches", []):
+        if isinstance(entry, dict):
+            bump(entry, "button")
+    for entry in data.get("actions", []):
+        if isinstance(entry, dict):
+            bump(entry, "index")
+    data["idx_base"] = 1
+    return data
+
+
 def _apply_profile(s, stem, idx):
     """Apply profile `stem` to device `idx` on settings `s`.
     Same-named mappings are updated in place; missing ones are created.
     Returns (data, updated, created). Raises on read errors."""
     with open(os.path.join(_profile_dir(), stem + ".json"), "r",
               encoding="utf-8") as f:
-        data = json.load(f)
+        data = _upgrade_profile(json.load(f))
     updated = created = 0
     for entry in data.get("mappings", []):
         name = entry.get("name")
@@ -309,7 +337,9 @@ def _device_items(self, context):
         items.append((str(i), "%d: %s" % (i, name), guid))
     if not items:
         items = [("-1", "No devices", "Enable polling and rescan")]
-    _dev_items = items
+    # "-2", "-3"...: unique ids that int() reads as "no such controller"
+    _dev_items = _pad_items(self, "profile_device", items,
+                            lambda k: str(-1 - k), "(not connected)")
     return _dev_items
 
 
@@ -330,5 +360,6 @@ def _profile_items(self, context):
             items.append((stem, label, data.get("controller", "")))
     if not items:
         items = [("NONE", "(no profiles)", "")]
-    _profile_items_cache = items
+    _profile_items_cache = _pad_items(self, "profile_pick", items,
+                                      lambda k: "NONE:%d" % k)
     return _profile_items_cache

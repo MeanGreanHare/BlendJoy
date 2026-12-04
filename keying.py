@@ -7,7 +7,7 @@ import time
 
 import bpy
 
-from .common import _carrier, _iter_ids, _mute_for, _redraw_ui, _rt
+from .common import _carrier, _iter_ids, _mute_for, _redraw_ui, _rt, _zero
 from .devices import _detect_input
 
 
@@ -17,8 +17,8 @@ def _action_down(a):
         return None
     try:
         if a.input == "BUTTON":
-            return bool(j.get_button(a.index))
-        h = j.get_hat(a.index)
+            return bool(j.get_button(_zero(a.index)))
+        h = j.get_hat(_zero(a.index))
     except Exception:  # noqa: BLE001
         return None
     return {"HAT_UP": h[1] > 0, "HAT_DOWN": h[1] < 0,

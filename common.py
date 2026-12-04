@@ -1,11 +1,92 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """BlendJoy: shared state, constants and carrier helpers."""
 
+import functools
+import inspect
 import math
 import re
 import time
+import traceback
 
 import bpy
+
+
+# --------------------------------------------------------------------------
+# Repeating errors
+# --------------------------------------------------------------------------
+
+_ERROR_LIMIT = 5                 # how many times one error is printed
+_error_counts = {}
+
+
+def _log_error(where):
+    """Print the exception being handled to the console, but only the first
+    few times the same error comes from the same place. A panel or the poll
+    loop that fails once usually fails on every redraw or tick, which would
+    flood the console. Returns how many times this error has happened."""
+    tb = traceback.format_exc()
+    lines = tb.strip().splitlines()
+    sig = (where, lines[-1] if lines else "")
+    n = _error_counts.get(sig, 0) + 1
+    _error_counts[sig] = n
+    if n <= _ERROR_LIMIT:
+        print("BlendJoy: error in %s (%d of %d):\n%s" % (
+            where, n, _ERROR_LIMIT, tb))
+        if n == _ERROR_LIMIT:
+            print("BlendJoy: the same error in %s will not be printed "
+                  "again." % where)
+    return n
+
+
+def _zero(n):
+    """Inputs and devices are numbered from 1 for the user; the controller
+    libraries count from 0. Raises IndexError for a number below 1 (a
+    negative index would otherwise read from the end of the list)."""
+    if n < 1:
+        raise IndexError(n)
+    return n - 1
+
+
+def _pad_items(owner, prop, items, make_id, label="(not available)"):
+    """Keep a dynamic enum's current value valid. Blender stores such a value
+    as a position in the item list, so when the list gets shorter (a
+    controller was switched off, a profile was deleted) a stored position
+    past the end matches nothing and Blender prints a warning on every
+    redraw. Extra placeholder items fill the gap. `make_id(k)` makes each
+    placeholder's identifier unique."""
+    try:
+        stored = owner.get(prop)
+    except Exception:  # noqa: BLE001
+        stored = None
+    if isinstance(stored, int):
+        items = list(items)
+        k = 0
+        while len(items) <= stored:
+            k += 1
+            items.append((make_id(k), label, ""))
+    return items
+
+
+def _guarded(where, default=None):
+    """Decorator: run a UI or timer callback, report an exception with
+    _log_error instead of letting Blender print it on every redraw, and
+    return `default`. The wrapper has exactly the same positional arguments
+    as the function: Blender counts them when it registers a callback."""
+    def deco(fn):
+        names = list(inspect.signature(fn).parameters)
+
+        def run(*args):
+            try:
+                return fn(*args)
+            except Exception:  # noqa: BLE001
+                _log_error(where)
+                return default
+
+        ns = {"_run": run}
+        exec("def wrapper(%s):\n    return _run(%s)\n" % (
+            ", ".join(names), ", ".join(names)), ns)
+        return functools.update_wrapper(ns["wrapper"], fn)
+    return deco
 
 
 # --------------------------------------------------------------------------
@@ -26,6 +107,7 @@ _rt = {
     "rate_t": {},        # (scene, mapping) -> time of the last Speed update
     "tap": {},           # (scene, mapping) -> press start time (Speed + tap)
     "force_dirty": False,   # make the next tick refresh drivers + viewports
+    "stamp_t": 0.0,      # when new scenes were last checked for the index stamp
     "pulse": {},         # (scene, mapping) -> {"phase", "t0"} for Momentary
     "act_last": {},      # (scene, action index) -> was pressed
     "act_next": {},      # (scene, action index) -> time of next auto-repeat
@@ -194,6 +276,35 @@ def _eff_source(m):
     if "HAT_X" in kinds or "HAT_Y" in kinds:
         return "HAT_X"
     return "BUTTON"
+
+
+def _mapping_devices(m):
+    """The controllers a mapping reads from. A Multi-Source is a device of
+    its own (see _filter_key) and an always-running wave has none."""
+    if m.source == "MULTI":
+        return set()
+    if m.source == "WAVE":
+        return set() if m.wave_gate == "ALWAYS" else {m.device}
+    devs = {m.device}
+    if getattr(m, "adv_input", False):
+        devs.add(m.device2)
+    return devs
+
+
+def _matches_filter(m, f):
+    """Does a mapping show under the list filter `f` ("ALL", "MULTI",
+    "WAVE" or "D<n>")? A Multi-Source only shows under "MULTI", even when
+    both of its inputs are on one controller."""
+    if f in ("", "ALL"):
+        return True
+    if f == "MULTI":
+        return m.source == "MULTI"
+    if f == "WAVE":
+        return m.source == "WAVE" and m.wave_gate == "ALWAYS"
+    try:
+        return int(f[1:]) in _mapping_devices(m)
+    except ValueError:
+        return True
 
 
 def _is_hat(m):

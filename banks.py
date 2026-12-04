@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """BlendJoy: bank switching."""
 
-from .common import _eff_source, _redraw_ui, _rt
+from .common import _eff_source, _redraw_ui, _rt, _zero
 from .devices import _detect_button
 from .keying import _apply_mutes
 
@@ -35,7 +35,7 @@ def _process_switches(sc):
         if j is None:
             continue
         try:
-            down = bool(j.get_button(sw.button))
+            down = bool(j.get_button(_zero(sw.button)))
         except Exception:  # noqa: BLE001
             continue
         was = _rt["sw_last"].get(key, False)

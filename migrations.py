@@ -35,6 +35,52 @@ def _migrate_wave_gate():
             pass
 
 
+def _bump(obj, *names):
+    """Add one to the named settings of a property group, but only those that
+    were actually stored. A setting that was never touched held the old
+    default of 0 and now reads the new default of 1, which is the same."""
+    stored = set(obj.keys())
+    for n in names:
+        if n in stored:
+            try:
+                setattr(obj, n, int(obj[n]) + 1)
+            except (TypeError, ValueError):
+                pass
+
+
+def _migrate_index_base():
+    """Devices, axes, buttons and hats used to be numbered from 0; they now
+    start at 1, like the labels on a controller. Shift the numbers saved in
+    older files up by one (once per scene: "idx_base" marks it done)."""
+    for sc in bpy.data.scenes:
+        try:
+            s = sc.joydriver
+            if "idx_base" in s.keys():
+                continue
+            for m in s.mappings:
+                _bump(m, "device", "index", "device2", "index2")
+                _bump(m.sub_a, "device", "index")
+                _bump(m.sub_b, "device", "index")
+            for a in s.actions:
+                _bump(a, "device", "index")
+            for sw in s.bank_switches:
+                _bump(sw, "device", "button")
+            s.idx_base = 1
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _stamp_new_scenes():
+    """A scene made after the migration already uses the new numbering:
+    mark it so a later load doesn't shift it again."""
+    for sc in bpy.data.scenes:
+        try:
+            if "idx_base" not in sc.joydriver.keys():
+                sc.joydriver.idx_base = 1
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _migrate_legacy_drivers():
     """Re-point drivers made by earlier versions (Scene target) at the
     carrier Text. Returns the number of variables converted."""

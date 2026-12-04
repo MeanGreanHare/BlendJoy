@@ -52,6 +52,12 @@ from .drivers import (
 # Operators
 # --------------------------------------------------------------------------
 
+def _pick_ok(stem):
+    """Is this profile choice a real profile (not "(no profiles)" or a
+    placeholder that keeps the list long enough)?"""
+    return bool(stem) and stem != "NONE" and not stem.startswith("NONE:")
+
+
 class JOYDRIVER_OT_install_pygame(Operator):
     bl_idname = "joydriver.install_pygame"
     bl_label = "Install pygame-ce"
@@ -269,7 +275,7 @@ class JOYDRIVER_OT_profile_save(Operator):
                     for sw in s.bank_switches if sw.device == idx]
         acts = [{f: getattr(a, f) for f in _ACTION_FIELDS}
                 for a in s.actions if a.device == idx]
-        data = {"version": 1, "label": label, "controller": cname,
+        data = {"version": 1, "idx_base": 1, "label": label, "controller": cname,
                 "guid": guid, "mappings": maps,
                 "bank_switches": switches, "bank_count": s.bank_count,
                 "actions": acts}
@@ -301,7 +307,7 @@ class JOYDRIVER_OT_profile_load(Operator):
     def execute(self, context):
         s = context.scene.joydriver
         stem = s.profile_pick
-        if not stem or stem == "NONE":
+        if not _pick_ok(stem):
             self.report({"ERROR"}, "No profile selected")
             return {"CANCELLED"}
         try:
@@ -335,7 +341,7 @@ class JOYDRIVER_OT_profile_delete(Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.scene.joydriver.profile_pick not in ("", "NONE")
+        return _pick_ok(context.scene.joydriver.profile_pick)
 
     def invoke(self, context, event):
         return context.window_manager.invoke_confirm(self, event)
@@ -362,7 +368,7 @@ class JOYDRIVER_OT_profile_set_auto(Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.scene.joydriver.profile_pick not in ("", "NONE")
+        return _pick_ok(context.scene.joydriver.profile_pick)
 
     def execute(self, context):
         stem = context.scene.joydriver.profile_pick

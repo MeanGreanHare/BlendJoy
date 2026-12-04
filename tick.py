@@ -5,18 +5,23 @@ import time
 
 import bpy
 
-from .common import _carrier, _redraw_ui, _redraw_viewports, _rt
+from .common import _carrier, _guarded, _log_error, _redraw_ui, _redraw_viewports, _rt
+from . import linuxinput
 from .devices import _init, _learn, _rescan, _shutdown
+from .icons import _icons_poll
 from .processing import _process, _sub_key, _wave_state
 from .banks import _learn_switch, _process_switches
 from .keying import _learn_action, _process_actions, _record_tick
-from .migrations import _migrate_legacy_drivers, _migrate_wave_gate
+from .migrations import (_migrate_index_base, _migrate_legacy_drivers,
+                         _migrate_wave_gate, _stamp_new_scenes)
+from .nicknames import _apply_auto_name, _sync_nicks
 from .profiles import _auto_apply
 
 
 _draw_handles = []
 
 
+@_guarded("the viewport counter")
 def _vp_draw_cb():
     """Runs inside every 3D viewport redraw; only counts, draws nothing."""
     st = _rt["stats"]
@@ -31,10 +36,16 @@ def _vp_draw_cb():
 
 
 def _tick_impl():
+    _icons_poll()           # redraw after a background SVG conversion
     if not _rt["migrated"]:
         _rt["migrated"] = True
         _migrate_legacy_drivers()
         _migrate_wave_gate()
+        _migrate_index_base()           # after the wave-gate carry-over
+    elif time.monotonic() - _rt["stamp_t"] > 2.0:
+        _rt["stamp_t"] = time.monotonic()
+        _stamp_new_scenes()
+        _sync_nicks(bpy.data.scenes)    # also covers scenes enabled later
 
     scenes = [sc for sc in bpy.data.scenes if sc.joydriver.enabled]
     if not scenes:
@@ -53,14 +64,19 @@ def _tick_impl():
     if pg is None:
         return 1.0
 
+    if linuxinput.devices_changed():
+        _rt["need_scan"] = True     # a Wii part was plugged in or removed
     if _rt["need_scan"]:
         _rescan()
+        _sync_nicks(scenes)
 
     pg.event.pump()
     for ev in pg.event.get():
         if ev.type in (pg.JOYDEVICEADDED, pg.JOYDEVICEREMOVED):
             _rescan()
 
+    if linuxinput.poll_all():
+        _rt["need_scan"] = True
     _auto_apply(scenes)
 
     learning_keys = set()
@@ -89,6 +105,8 @@ def _tick_impl():
                 _learn(m, key, second=m.learning2)
                 if m.learning or m.learning2:
                     continue
+                if _apply_auto_name(sc, m):
+                    key = (sc.name, m.name)     # renamed: follow the new name
                 if m.source == "WAVE":
                     # The press that taught us must not also fire the gate.
                     _wave_state(key, time.perf_counter())["btn"] = True
@@ -102,8 +120,11 @@ def _tick_impl():
                     _learn(sub, skey)
                     if sub.learning:
                         waiting = True
-                    elif sub.source == "WAVE":
-                        _wave_state(skey, time.perf_counter())["btn"] = True
+                    else:
+                        if sub.source == "WAVE":
+                            _wave_state(skey, time.perf_counter())["btn"] = True
+                        if _apply_auto_name(sc, m):
+                            key = (sc.name, m.name)
                 if waiting:
                     continue
             if m.name not in carrier:
@@ -219,4 +240,5 @@ def _tick():
         return interval
     except Exception as e:  # noqa: BLE001
         _rt["err"] = "Poll error: %s" % e
+        _log_error("the poll loop")
         return 1.0

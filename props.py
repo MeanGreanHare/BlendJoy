@@ -19,8 +19,11 @@ from .common import (
     _rewrite_driver_paths,
     _rt,
 )
+from .common import _guarded, _mapping_devices, _pad_items
+from .icons import _icon_reset
+from .nicknames import DEFAULT_FORMAT, _clean, _remember
 from .keying import _apply_mutes
-from .profiles import _device_items, _profile_items
+from .profiles import _device_items, _joy_info, _profile_items
 
 
 _renaming = False
@@ -84,7 +87,7 @@ def _source_update(self, context):
     old, new = self.prev_source, _eff_source(self)
     if new == "MULTI" and not self.multi_init:
         self.multi_init = True
-        self.sub_b.index = 1            # a sensible second input to start
+        self.sub_b.index = 2            # a sensible second input to start
     if old != new:
         if (self.out_min, self.out_max) == _default_range(
                 old, self.out_degrees):
@@ -121,12 +124,14 @@ def _input_annotations(multi):
     (Source A and Source B) of a Multi-Source mapping."""
     return {
         "prev_source": StringProperty(options={"HIDDEN"}, default="AXIS"),
-        "device": IntProperty(name="Device", min=0, default=0,
-                            description="Joystick index (see device list)"),
+        "device": IntProperty(name="Device", min=1, default=1,
+                            description="Device number, from 1 (see the "
+                                        "device list)"),
         "source": EnumProperty(
             name="Source", items=_source_items(multi), default="AXIS",
             update=_source_update),
-        "index": IntProperty(name="Index", min=0, default=0),
+        "index": IntProperty(name="Index", min=1, default=1,
+                            description="Axis, button or hat number, from 1"),
         "deadzone": FloatProperty(name="Dead Zone", min=0.0, max=0.99, default=0.05,
                                 subtype="FACTOR"),
         "invert": BoolProperty(name="Invert", default=False),
@@ -333,10 +338,20 @@ class JOYDRIVER_SubInput(PropertyGroup):
     __annotations__ = _input_annotations(False)
 
 
+def _icon_update(self, context):
+    _icon_reset()
+
+
 def _mapping_annotations():
     return {
         "name": StringProperty(name="Name", default="Input", update=_name_update),
         "prev_name": StringProperty(options={"HIDDEN"}),
+        "icon_path": StringProperty(
+            name="Icon", subtype="FILE_PATH", update=_icon_update,
+            description="Image shown in the list instead of the default "
+                        "icon: a PNG (transparency works) or an SVG (needs "
+                        "rsvg-convert, Inkscape or ImageMagick installed). "
+                        "Clear the field to go back to the default"),
         "muted": BoolProperty(
             name="Mute Driver", default=False, update=_mutes_update,
             description="Mute this mapping's drivers so keyframes on the "
@@ -359,9 +374,9 @@ def _mapping_annotations():
                 ("HAT_X", "Hat X", "POV hat, horizontal"),
                 ("HAT_Y", "Hat Y", "POV hat, vertical"),
             ]),
-        "device2": IntProperty(name="Device", min=0, default=0,
-                             description="Joystick index of the second input"),
-        "index2": IntProperty(name="Index", min=0, default=0,
+        "device2": IntProperty(name="Device", min=1, default=1,
+                             description="Device number of the second input"),
+        "index2": IntProperty(name="Index", min=1, default=1,
                             description="Axis, button or hat number of the "
                                         "second input"),
         "combine": EnumProperty(
@@ -421,10 +436,10 @@ _ACTION_INPUTS = [
 
 class JOYDRIVER_Action(PropertyGroup):
     kind: EnumProperty(name="Action", items=_ACTION_KINDS, default="KEY")
-    device: IntProperty(name="Device", min=0, default=0)
+    device: IntProperty(name="Device", min=1, default=1)
     input: EnumProperty(name="Input", items=_ACTION_INPUTS, default="BUTTON")
-    index: IntProperty(name="Index", min=0, default=0,
-                       description="Button number, or hat number")
+    index: IntProperty(name="Index", min=1, default=1,
+                       description="Button number, or hat number (from 1)")
     frames: IntProperty(
         name="Frames", default=10,
         description="Frames to move on each press. Negative goes backwards")
@@ -462,8 +477,8 @@ class JOYDRIVER_Action(PropertyGroup):
 
 
 class JOYDRIVER_BankSwitch(PropertyGroup):
-    device: IntProperty(name="Device", min=0, default=0)
-    button: IntProperty(name="Button", min=0, default=0)
+    device: IntProperty(name="Device", min=1, default=1)
+    button: IntProperty(name="Button", min=1, default=1)
     mode: EnumProperty(name="Mode", items=_BANK_MODES, default="SELECT")
     target: IntProperty(name="Target Bank", min=1, max=16, default=2)
     learning: BoolProperty(name="Learning", default=False)
@@ -474,7 +489,71 @@ def _bank_count_update(self, context):
         self.active_bank = self.bank_count
 
 
+_filter_items_cache = []
+
+
+@_guarded("the device filter", [("ALL", "All Inputs", "Show every mapping")])
+def _filter_items(self, context):
+    """Choices for the mapping-list filter: everything, each controller (the
+    detected ones and any a mapping uses), Multi-Source and plain waves."""
+    global _filter_items_cache
+    devs = set(_rt["joys"])
+    for m in self.mappings:
+        devs |= _mapping_devices(m)
+    items = [("ALL", "All Inputs", "Show every mapping")]
+    for d in sorted(devs):
+        name = _joy_info(d)[0] if d in _rt["joys"] else "not connected"
+        items.append(("D%d" % d, "Device %d: %s" % (d, name),
+                      "Mappings that read from this controller"))
+    items.append(("MULTI", "Multi-Source",
+                  "Multi-Source mappings, whichever controllers they use"))
+    items.append(("WAVE", "Waves (no device)",
+                  "Wave generators that run on their own"))
+    _filter_items_cache = _pad_items(self, "device_filter", items,
+                                     lambda k: "PAD%d" % k)
+    return _filter_items_cache
+
+
+_nick_busy = False
+
+
+def _nick_update(self, context):
+    """Tidy a nickname (no quotes: it becomes part of a driver path) and
+    remember it for new files."""
+    global _nick_busy
+    if _nick_busy:
+        return
+    clean = _clean(self.nick)
+    if clean != self.nick:
+        _nick_busy = True
+        try:
+            self.nick = clean
+        finally:
+            _nick_busy = False
+    _remember(self.key, clean)
+
+
+class JOYDRIVER_Nick(PropertyGroup):
+    key: StringProperty(options={"HIDDEN"})
+    nick: StringProperty(
+        name="Nickname", update=_nick_update,
+        description="A short name for this controller. Learn uses it to "
+                    "name mappings, for example Stick.B6")
+
+
 class JOYDRIVER_Settings(PropertyGroup):
+    nicks: CollectionProperty(type=JOYDRIVER_Nick)
+    auto_name: BoolProperty(
+        name="Name from Input", default=True,
+        description="When Learn Input finishes, rename the mapping after "
+                    "the device and input, for example Stick.B6 (button 6), "
+                    "Stick.A2 (axis 2) or Stick.Hx1 / Stick.Hy1 (hat 1)")
+    name_format: StringProperty(
+        name="Name Format", default=DEFAULT_FORMAT,
+        description="How Learn names a mapping. {device} is the nickname, "
+                    "{dev} the device number, {kind} A (axis), B (button) or "
+                    "Hx / Hy (hat), {n} the input number")
+    idx_base: IntProperty(options={"HIDDEN"})   # 1 once numbers start at 1
     enabled: BoolProperty(name="Enable", default=False,
                           description="Poll the joystick and update mappings")
     rate: IntProperty(name="Poll Rate (Hz)", default=60, min=10, max=240)
@@ -507,6 +586,9 @@ class JOYDRIVER_Settings(PropertyGroup):
         name="Force Full Update (slow)", default=False,
         description=("Compatibility fallback: also re-evaluate the whole scene "
                      "on every change. Only enable if drivers stop updating"))
+    device_filter: EnumProperty(
+        name="Show", items=_filter_items,
+        description="Only list the mappings that use this controller")
     mappings: CollectionProperty(type=JOYDRIVER_Mapping)
     bank_count: IntProperty(
         name="Banks", default=2, min=1, max=16, update=_bank_count_update,

@@ -7,7 +7,7 @@ import time
 
 import bpy
 
-from .common import _eff_source, _is_hat, _mode_of, _out_scale, _rt
+from .common import _eff_source, _is_hat, _mode_of, _out_scale, _rt, _zero
 from .devices import _combine, _read
 
 
@@ -109,7 +109,7 @@ def _wave_t(m, key, now, carrier):
     else:
         j = _rt["joys"].get(m.device)
         try:
-            down = bool(j.get_button(m.index)) if j else False
+            down = bool(j.get_button(_zero(m.index))) if j else False
         except Exception:  # noqa: BLE001
             down = False
         if m.wave_gate == "TOGGLE":

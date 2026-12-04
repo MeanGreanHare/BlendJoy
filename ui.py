@@ -7,8 +7,11 @@ import time
 
 from bpy.types import Panel, UIList
 
-from .common import (_CARRIER_NAME, _driver_path, _eff_source, _out,
-                     _mode_of, _rt)
+from . import linuxinput
+from .common import (_CARRIER_NAME, _driver_path, _eff_source, _guarded,
+                     _matches_filter, _mode_of, _out, _rt)
+from .icons import _icon_error, _icon_id
+from .nicknames import _find_nick, _nick_for
 from .processing import _sub_key
 from .profiles import _profile_is_auto
 
@@ -30,12 +33,35 @@ def _short_input(sub):
 
 
 class JOYDRIVER_UL_mappings(UIList):
+    @_guarded("the mapping list", ([], []))
+    def filter_items(self, context, data, propname):
+        """Hide mappings that don't match the device filter, and apply the
+        list's own name filter on top."""
+        from bpy.types import UI_UL_list
+        items = getattr(data, propname)
+        try:
+            f = context.scene.joydriver.device_filter
+        except Exception:  # noqa: BLE001
+            f = "ALL"           # a stale dynamic-enum value reads as an error
+        flags = [self.bitflag_filter_item if _matches_filter(m, f) else 0
+                 for m in items]
+        if self.filter_name:
+            named = UI_UL_list.filter_items_by_name(
+                self.filter_name, self.bitflag_filter_item, items, "name")
+            flags = [a & b for a, b in zip(flags, named)]
+        return flags, []
+
+    @_guarded("the mapping list")
     def draw_item(self, context, layout, data, item, icon, active_data,
                   active_propname, index):
         row = layout.row(align=True)
         sj = context.scene.joydriver
         row.active = item.bank == 0 or item.bank == sj.active_bank
-        row.prop(item, "name", text="", emboss=False, icon="DRIVER")
+        iid = _icon_id(item.icon_path)
+        if iid:
+            row.prop(item, "name", text="", emboss=False, icon_value=iid)
+        else:
+            row.prop(item, "name", text="", emboss=False, icon="DRIVER")
         if (item.learning or item.learning2 or item.sub_a.learning
                 or item.sub_b.learning):
             row.label(text="Listening...", icon="REC")
@@ -236,9 +262,11 @@ class JOYDRIVER_PT_main(Panel):
     bl_region_type = "WINDOW"
     bl_context = "scene"
 
+    @_guarded("a BlendJoy panel header")
     def draw_header(self, context):
         self.layout.prop(context.scene.joydriver, "enabled", text="")
 
+    @_guarded("a BlendJoy panel")
     def draw(self, context):
         t0 = time.perf_counter()
         try:
@@ -285,13 +313,22 @@ class JOYDRIVER_PT_main(Panel):
                 box.label(text="Linux: check read access to /dev/input/*", icon="INFO")
                 box.label(text="(add your user to the 'input' group, or add a udev rule;")
                 box.label(text="Flatpak/Snap Blender needs --device=all or equivalent)")
+        if linuxinput.denied():
+            box.label(text="No read access: " + ", ".join(linuxinput.denied()),
+                      icon="ERROR")
+            box.label(text="Add your user to the 'input' group (see the guide)")
         for i, j in _rt["joys"].items():
             try:
                 box.label(text="%d: %s  (%dA %dB %dH)" % (
                     i, j.get_name(), j.get_numaxes(),
                     j.get_numbuttons(), j.get_numhats()))
+                nick = _find_nick(s, i)
+                if nick is not None:
+                    box.prop(nick, "nick", text="Nickname")
             except Exception:  # noqa: BLE001
                 pass
+        if _rt["joys"]:
+            box.prop(s, "name_format")
 
         col = layout.column()
         col.prop(s, "rate")
@@ -302,6 +339,8 @@ class JOYDRIVER_PT_main(Panel):
         _draw_banks(layout, s)
 
         # Mapping list
+        if s.mappings:
+            layout.prop(s, "device_filter")
         row = layout.row()
         row.template_list("JOYDRIVER_UL_mappings", "", s, "mappings",
                           s, "active_index", rows=4)
@@ -328,6 +367,7 @@ class JOYDRIVER_PT_main(Panel):
             col = box.column()
             col.prop(m, "combine")
             col.prop(m, "bank")
+            col.prop(s, "auto_name")
             split = box.split(factor=0.5, align=True)
             for tag, sub in (("A", m.sub_a), ("B", m.sub_b)):
                 side = split.box().column()
@@ -352,6 +392,7 @@ class JOYDRIVER_PT_main(Panel):
             row.operator("joydriver.learn",
                          text="Listening..." if m.learning else "Learn Input",
                          icon="REC", depress=m.learning)
+            box.prop(s, "auto_name")
             col = box.column()
             _draw_input(col, s, m, True)
             col.separator()
@@ -365,6 +406,15 @@ class JOYDRIVER_PT_main(Panel):
             else:
                 col.label(text="Output: %+.4f" % outv)
 
+        iid = _icon_id(m.icon_path)
+        if iid:
+            box.prop(m, "icon_path", icon_value=iid)
+        else:
+            box.prop(m, "icon_path")
+        err = _icon_error(m.icon_path)
+        if err:
+            box.label(text=err, icon="ERROR" if "..." not in err else "TIME")
+        box.separator()
         box.label(text='Manual driver: ID type Text "%s"' % _CARRIER_NAME)
         row = box.row()
         row.label(text="Path: " + _driver_path(m.name))
@@ -381,6 +431,7 @@ class JOYDRIVER_PT_actions(Panel):
     bl_order = 1
     bl_options = {"DEFAULT_CLOSED"}
 
+    @_guarded("a BlendJoy panel")
     def draw(self, context):
         layout = self.layout
         layout.use_property_split = True
@@ -477,6 +528,7 @@ class JOYDRIVER_PT_profiles(Panel):
     bl_parent_id = "JOYDRIVER_PT_main"
     bl_order = 2
 
+    @_guarded("a BlendJoy panel")
     def draw(self, context):
         layout = self.layout
         layout.use_property_split = True
@@ -501,6 +553,60 @@ class JOYDRIVER_PT_profiles(Panel):
         layout.operator("joydriver.profile_open_folder", icon="FILE_FOLDER")
 
 
+def _draw_stats(layout, s):
+    """Performance Stats: a collapsible part of the Live Monitor."""
+    if hasattr(layout, "panel"):
+        header, body = layout.panel("joydriver_stats", default_closed=True)
+    else:                                       # very old Blender
+        header, body = layout.row(), layout.box()
+    header.prop(s, "show_stats", text="Performance Stats")
+    if body is None:
+        return
+    layout = body
+    if not s.show_stats:
+        layout.label(text="Tick the box above to show timings")
+        return
+    layout.prop(s, "update_method")
+    r = _rt["stat_report"]
+    if not s.enabled or r is None:
+        layout.label(text="Enable polling and move the stick...")
+        return
+    col = layout.column(align=True)
+    col.label(text="Poll loop (plugin cost)")
+    col.label(text="   work per tick: %.2f ms avg, %.2f ms max" % (
+        r["tick_avg"], r["tick_max"]))
+    col.separator()
+    col.label(text="Timer cadence (Blender cost)")
+    col.label(text="   wanted every %.1f ms" % r["want"])
+    col.label(text="   actual: %.1f ms avg, %.1f ms worst" % (
+        r["gap_avg"], r["gap_max"]))
+    col.separator()
+    col.label(text="Activity")
+    col.label(text="   ticks/s: %.0f   value writes/s: %.0f   "
+                   "viewport redraws/s: %.0f" % (
+                       r["rate"], r["writes"], r["tags"]))
+    if r.get("eval_n"):
+        col.separator()
+        col.label(text="Dependency graph evaluation")
+        col.label(text="   %.2f ms avg, %.2f ms worst (%d/s)" % (
+            r["eval_avg"], r["eval_max"], r["eval_n"]))
+    col.separator()
+    col.label(text="Drawing")
+    col.label(text="   viewport draws/s: %.0f   longest gap: %.0f ms" % (
+        r["vp_draws"], r["vp_gap_max"]))
+    col.label(text="   main panel code: %.2f ms avg, %.2f ms worst "
+                   "(%.0f draws/s)" % (
+                       r["panel_avg"], r["panel_max"], r["panel_n"]))
+    late = r["gap_avg"] - r["want"]
+    if r["tick_avg"] > 0.3 * r["want"]:
+        msg = "Verdict: the poll loop itself is heavy"
+    elif late > 0.5 * r["want"]:
+        msg = "Verdict: Blender is busy between ticks (scene/redraw cost)"
+    else:
+        msg = "Verdict: plugin and timer look healthy"
+    layout.label(text=msg, icon="INFO")
+
+
 class JOYDRIVER_PT_monitor(Panel):
     bl_label = "Live Monitor"
     bl_idname = "JOYDRIVER_PT_monitor"
@@ -510,90 +616,38 @@ class JOYDRIVER_PT_monitor(Panel):
     bl_parent_id = "JOYDRIVER_PT_main"
     bl_order = 3
 
+    @_guarded("a BlendJoy panel header")
     def draw_header(self, context):
         # Header checkbox: switch off to stop the continuous redraws.
         self.layout.prop(context.scene.joydriver, "live_ui", text="")
 
+    @_guarded("a BlendJoy panel")
     def draw(self, context):
         layout = self.layout
         s = context.scene.joydriver
         if not s.live_ui:
             layout.label(text="Live updating is off (tick the box above)")
-            return
-        if not _rt["joys"]:
+        elif not _rt["joys"]:
             layout.label(text="No devices detected")
-            return
-        for i, j in _rt["joys"].items():
-            try:
-                layout.label(text="Device %d" % i)
-                flow = layout.grid_flow(row_major=True, columns=2,
-                                        even_columns=True, align=True)
-                for a in range(j.get_numaxes()):
-                    flow.label(text="A%d  %+.2f" % (a, j.get_axis(a)))
-                pressed = [str(b) for b in range(j.get_numbuttons())
-                           if j.get_button(b)]
-                layout.label(text="Buttons: " + (", ".join(pressed) or "-"))
-                for h in range(j.get_numhats()):
-                    layout.label(text="Hat %d: %s" % (h, j.get_hat(h)))
-            except Exception:  # noqa: BLE001
-                pass
-
-
-class JOYDRIVER_PT_stats(Panel):
-    bl_label = "Performance Stats"
-    bl_idname = "JOYDRIVER_PT_stats"
-    bl_space_type = "PROPERTIES"
-    bl_region_type = "WINDOW"
-    bl_context = "scene"
-    bl_parent_id = "JOYDRIVER_PT_main"
-    bl_order = 4
-    bl_options = {"DEFAULT_CLOSED"}
-
-    def draw_header(self, context):
-        self.layout.prop(context.scene.joydriver, "show_stats", text="")
-
-    def draw(self, context):
-        layout = self.layout
-        s = context.scene.joydriver
-        if not s.show_stats:
-            layout.label(text="Tick the box above to show timings")
-            return
-        layout.prop(s, "update_method")
-        r = _rt["stat_report"]
-        if not s.enabled or r is None:
-            layout.label(text="Enable polling and move the stick...")
-            return
-        col = layout.column(align=True)
-        col.label(text="Poll loop (plugin cost)")
-        col.label(text="   work per tick: %.2f ms avg, %.2f ms max" % (
-            r["tick_avg"], r["tick_max"]))
-        col.separator()
-        col.label(text="Timer cadence (Blender cost)")
-        col.label(text="   wanted every %.1f ms" % r["want"])
-        col.label(text="   actual: %.1f ms avg, %.1f ms worst" % (
-            r["gap_avg"], r["gap_max"]))
-        col.separator()
-        col.label(text="Activity")
-        col.label(text="   ticks/s: %.0f   value writes/s: %.0f   "
-                       "viewport redraws/s: %.0f" % (
-                           r["rate"], r["writes"], r["tags"]))
-        if r.get("eval_n"):
-            col.separator()
-            col.label(text="Dependency graph evaluation")
-            col.label(text="   %.2f ms avg, %.2f ms worst (%d/s)" % (
-                r["eval_avg"], r["eval_max"], r["eval_n"]))
-        col.separator()
-        col.label(text="Drawing")
-        col.label(text="   viewport draws/s: %.0f   longest gap: %.0f ms" % (
-            r["vp_draws"], r["vp_gap_max"]))
-        col.label(text="   main panel code: %.2f ms avg, %.2f ms worst "
-                       "(%.0f draws/s)" % (
-                           r["panel_avg"], r["panel_max"], r["panel_n"]))
-        late = r["gap_avg"] - r["want"]
-        if r["tick_avg"] > 0.3 * r["want"]:
-            msg = "Verdict: the poll loop itself is heavy"
-        elif late > 0.5 * r["want"]:
-            msg = "Verdict: Blender is busy between ticks (scene/redraw cost)"
         else:
-            msg = "Verdict: plugin and timer look healthy"
-        layout.label(text=msg, icon="INFO")
+            for i, j in _rt["joys"].items():
+                try:
+                    layout.label(text="Device %d  (%s)" % (i, _nick_for(s, i)))
+                    flow = layout.grid_flow(row_major=True, columns=2,
+                                            even_columns=True, align=True)
+                    for a in range(j.get_numaxes()):
+                        flow.label(text="A%d  %+.2f" % (a + 1, j.get_axis(a)))
+                    pressed = []
+                    for b in range(j.get_numbuttons()):
+                        if j.get_button(b):
+                            nm = j.button_name(b) if hasattr(
+                                j, "button_name") else ""
+                            pressed.append("%d (%s)" % (b + 1, nm) if nm
+                                           else str(b + 1))
+                    layout.label(text="Buttons: " + (", ".join(pressed) or "-"))
+                    for h in range(j.get_numhats()):
+                        layout.label(text="Hat %d: %s" % (h + 1, j.get_hat(h)))
+                except Exception:  # noqa: BLE001
+                    pass
+        layout.separator()
+        _draw_stats(layout, s)

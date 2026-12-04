@@ -8,6 +8,7 @@ import time
 
 import bpy
 
+from . import linuxinput
 from .common import _eff_source, _redraw_viewports, _rt
 from .profiles import _joy_info
 
@@ -112,12 +113,25 @@ def _init():
 def _rescan():
     pg = _rt["pg"]
     joys = {}
+    # Wii Remote parts (buttons, accelerometer, gyro, Nunchuk) that SDL
+    # can't show are read directly through evdev, on Linux.
+    try:
+        extra = linuxinput.scan()
+    except Exception:  # noqa: BLE001
+        extra = []
     if pg is not None and _rt["ready"]:
         for i in range(pg.joystick.get_count()):
             try:
-                joys[i] = pg.joystick.Joystick(i)
+                j = pg.joystick.Joystick(i)
+                if extra and linuxinput.hides(j.get_name()):
+                    continue            # the evdev copy has more inputs
+                joys[i + 1] = j          # device numbers start at 1
             except Exception:  # noqa: BLE001
                 pass
+    nxt = max(joys) + 1 if joys else 1
+    for dev in extra:
+        joys[nxt] = dev
+        nxt += 1
     _rt["joys"] = joys
     now = {(i, _joy_info(i)[1]) for i in joys}
     _rt["pending"].extend(sorted(now - _rt["seen"]))
@@ -126,6 +140,7 @@ def _rescan():
 
 
 def _shutdown():
+    linuxinput.shutdown()
     pg = _rt["pg"]
     if pg is not None and _rt["ready"]:
         try:
@@ -165,7 +180,7 @@ def _learn(m, key, second=False):
         # A wave generator only needs its start/stop button.
         found = _detect_button(key)
         if found is not None:
-            m.device, m.index = found
+            m.device, m.index = found       # (device, button), 1-based
             m.learning = False
         return
     snap = _snapshot()
@@ -217,6 +232,7 @@ def _learn(m, key, second=False):
             found = pend["found"]
     if found is not None:
         dev, kind, idx = found
+        idx += 1                      # numbers start at 1 for the user
         if second:
             m.device2 = dev
             m.src2, m.index2 = kind, idx
@@ -233,8 +249,9 @@ def _read_raw(source, device, index):
     """One input's raw value (axes and hats -1..1, buttons 0 or 1), or None
     if the device or input is unavailable."""
     j = _rt["joys"].get(device)
-    if j is None:
+    if j is None or index < 1:
         return None
+    index -= 1                        # inputs are numbered from 1
     try:
         if source == "AXIS":
             return float(j.get_axis(index))
@@ -291,7 +308,7 @@ def _detect_button(key):
             was = b[1][k] if k < len(b[1]) else 0
             if v and not was:
                 _rt["base"].pop(key, None)
-                return i, k
+                return i, k + 1            # buttons are numbered from 1
     return None
 
 
@@ -315,12 +332,12 @@ def _detect_input(key):
             was = b[1][k] if k < len(b[1]) else 0
             if v and not was:
                 _rt["base"].pop(key, None)
-                return i, "BUTTON", k
+                return i, "BUTTON", k + 1
         for k, h in enumerate(hats):
             was = b[2][k] if k < len(b[2]) else (0, 0)
             for axis, val, kind in ((0, 1, "HAT_RIGHT"), (0, -1, "HAT_LEFT"),
                                     (1, 1, "HAT_UP"), (1, -1, "HAT_DOWN")):
                 if h[axis] == val and was[axis] != val:
                     _rt["base"].pop(key, None)
-                    return i, kind, k
+                    return i, kind, k + 1
     return None
