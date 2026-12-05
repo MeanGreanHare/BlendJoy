@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""BlendJoy: device nicknames, and naming a mapping after its input.
+"""BlendJoy: device aliases, and naming a mapping after its input.
 
-A nickname belongs to a controller (found by its GUID, with a "#2", "#3"
+An alias (stored under the older name "nickname", so files and
+nicknames.json keep working) belongs to a controller (found by its GUID, with a "#2", "#3"
 suffix for identical ones). It is stored in the scene, so it travels with the
 .blend file, and also in nicknames.json next to the profiles, so a new file
 picks it up again.
@@ -95,7 +96,7 @@ def _sync_nicks(scenes):
 
 
 def _nick_for(s, dev):
-    """The name to use for a device: its nickname, else "Dev<n>"."""
+    """The name to use for a device: its alias, else "Dev<n>"."""
     key = _nick_key(dev)
     for n in s.nicks:
         if n.key == key and n.nick.strip():
@@ -127,12 +128,15 @@ def _one_label(s, dev, kind, n, fmt, with_device=True):
 
 
 def _auto_name(s, m):
-    """The name a mapping gets from its input(s): Nickname.B6 for a button,
-    Nickname.A2 for an axis. A Multi-Source or an Advanced Input pair joins
+    """The name a mapping gets from its input(s): Alias.B6 for a button,
+    Alias.A2 for an axis. A Multi-Source or an Advanced Input pair joins
     both inputs with a plus sign."""
     if m.source == "MULTI":
         parts = [(m.sub_a.device, m.sub_a.source, m.sub_a.index),
                  (m.sub_b.device, m.sub_b.source, m.sub_b.index)]
+    elif m.source == "BUTTON_PAIR":
+        parts = [(m.device, "BUTTON", m.index),
+                 (m.device2, "BUTTON", m.index2)]
     else:
         parts = [(m.device, m.source, m.index)]
         if getattr(m, "adv_input", False):

@@ -7,7 +7,8 @@ import time
 
 import bpy
 
-from .common import _eff_source, _is_hat, _mode_of, _out_scale, _rt, _zero
+from .common import (_eff_source, _is_hat, _is_trigger, _mode_of, _out_scale,
+                     _rt, _zero)
 from .devices import _combine, _read
 
 
@@ -297,8 +298,9 @@ def _step_input(m, key, now, min_change, cur, carrier):
             dz = m.deadzone
             a = abs(v)
             v = 0.0 if a <= dz else math.copysign((a - dz) / (1.0 - dz), v)
+            trig = _is_trigger(m)           # v is 0 (rest) .. 1 (pulled)
             if m.invert:
-                v = -v
+                v = (1.0 - v) if trig else -v
             if m.curve != "LINEAR":
                 v = math.copysign(
                     _curve_value(m.curve, m.curve_strength, abs(v)), v)
@@ -319,13 +321,17 @@ def _step_input(m, key, now, min_change, cur, carrier):
                 # Speed mode: the deflection is a velocity. FULL moves both
                 # ways, Positive only up, Negative only down. A hat is -1, 0
                 # or +1.
-                if m.axis_range == "FULL" or _is_hat(m):
+                if trig:
+                    rate = v
+                elif m.axis_range == "FULL" or _is_hat(m):
                     rate = v
                 elif m.axis_range == "POSITIVE":
                     rate = max(0.0, v)
                 else:
                     rate = -max(0.0, -v)
                 t = 0.5
+            elif trig:
+                t = max(0.0, min(1.0, v))   # the whole pull spans min..max
             elif m.axis_range == "FULL":
                 t = (v + 1.0) * 0.5
             elif m.axis_range == "POSITIVE":

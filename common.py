@@ -132,6 +132,9 @@ _rt = {
     "pickup": {},        # (scene, mapping) -> last diff while waiting
     "wave": {},          # (scene, mapping) -> wave generator state
     "ramp": {},          # (scene, mapping) -> timed transition state
+    "pair_one": set(),   # (scene, mapping) -> Learn only the pair's first button
+    "conflict": False,   # the separate BlendJoyVisual add-on is enabled too
+    "conflict_t": -10.0,
 }
 
 _ID_COLLECTIONS = (
@@ -268,6 +271,8 @@ def _eff_source(m):
     """The kind of input a mapping behaves as. With Advanced Input a pair
     acts as an axis if either input is an axis, else as a hat if either is
     a hat, else as a button."""
+    if m.source == "BUTTON_PAIR":
+        return "HAT_X"                  # -1 / 0 / +1, so it works like a hat
     if m.source in ("WAVE", "MULTI") or not getattr(m, "adv_input", False):
         return m.source
     kinds = (m.source, m.src2)
@@ -286,7 +291,7 @@ def _mapping_devices(m):
     if m.source == "WAVE":
         return set() if m.wave_gate == "ALWAYS" else {m.device}
     devs = {m.device}
-    if getattr(m, "adv_input", False):
+    if m.source == "BUTTON_PAIR" or getattr(m, "adv_input", False):
         devs.add(m.device2)
     return devs
 
@@ -305,6 +310,13 @@ def _matches_filter(m, f):
         return int(f[1:]) in _mapping_devices(m)
     except ValueError:
         return True
+
+
+def _is_trigger(m):
+    """An axis marked as a trigger: it rests at -1 and reads +1 fully
+    pulled. Not offered together with Advanced Input."""
+    return (m.source == "AXIS" and bool(getattr(m, "trigger", False))
+            and not getattr(m, "adv_input", False))
 
 
 def _is_hat(m):
@@ -336,3 +348,72 @@ def _out_scale(m):
 def _default_range(source, degrees):
     lo, hi = _DEFAULT_RANGE.get(source, (-1.0, 1.0))
     return (lo * 90.0, hi * 90.0) if degrees else (lo, hi)
+
+
+# --------------------------------------------------------------------------
+# The separate BlendJoyVisual add-on
+# --------------------------------------------------------------------------
+
+def _conflict():
+    """True when the separate BlendJoyVisual add-on (which this version
+    replaces) is enabled at the same time. Both use the same data and class
+    names, so only one should run. Checked at most every 3 seconds."""
+    now = time.monotonic()
+    if now - _rt["conflict_t"] < 3.0:
+        return _rt["conflict"]
+    _rt["conflict_t"] = now
+    try:
+        names = list(bpy.context.preferences.addons.keys())
+    except Exception:  # noqa: BLE001
+        names = []
+    mine = (__package__ or "").rsplit(".", 1)[-1]
+    _rt["conflict"] = any(n.rsplit(".", 1)[-1] == "blendjoyvisual"
+                          for n in names if n.rsplit(".", 1)[-1] != mine)
+    return _rt["conflict"]
+
+
+# --------------------------------------------------------------------------
+# Bank names and colours
+# --------------------------------------------------------------------------
+
+MAX_BANKS = 16
+
+# Default bank colours (sRGB, as shown in the colour swatches).
+_BANK_COLORS = (
+    (0.90, 0.30, 0.30), (0.95, 0.60, 0.25), (0.92, 0.82, 0.30),
+    (0.60, 0.82, 0.30), (0.30, 0.75, 0.40), (0.25, 0.75, 0.68),
+    (0.30, 0.70, 0.90), (0.30, 0.50, 0.92), (0.45, 0.40, 0.88),
+    (0.65, 0.40, 0.85), (0.85, 0.38, 0.75), (0.92, 0.50, 0.62),
+    (0.62, 0.48, 0.35), (0.60, 0.60, 0.62), (0.40, 0.50, 0.60),
+    (0.60, 0.60, 0.30),
+)
+
+
+def _bank_entry(s, n):
+    """The name/colour entry of bank `n` (1-based), or None while it has not
+    been created yet (the poll timer creates them; drawing must not)."""
+    try:
+        if 1 <= n <= len(s.bank_info):
+            return s.bank_info[n - 1]
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _bank_name(s, n, short=False):
+    """A bank's name. An unnamed bank is "Bank 3", or "B3" when `short`."""
+    if n <= 0:
+        return "All banks"
+    e = _bank_entry(s, n)
+    name = e.name.strip() if e is not None else ""
+    if name:
+        return name
+    return ("B%d" if short else "Bank %d") % n
+
+
+def _bank_color(s, n):
+    """A bank's colour as an (r, g, b) tuple of 0..1 sRGB values."""
+    e = _bank_entry(s, n)
+    if e is not None:
+        return tuple(e.color)
+    return _BANK_COLORS[(max(1, n) - 1) % len(_BANK_COLORS)]

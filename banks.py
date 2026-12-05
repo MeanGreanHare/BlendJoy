@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """BlendJoy: bank switching."""
 
-from .common import _eff_source, _redraw_ui, _rt, _zero
+from .drivers import _duplicate_mapping
+from .common import (_BANK_COLORS, MAX_BANKS, _eff_source, _redraw_ui, _rt,
+                     _zero)
 from .devices import _detect_button
 from .keying import _apply_mutes
 
@@ -66,3 +68,38 @@ def _learn_switch(sw, key, scene_name, idx):
         sw.learning = False
         # The press that taught us must not also fire the switch.
         _rt["sw_last"][(scene_name, idx)] = True
+
+
+def _ensure_banks(scenes):
+    """Give each scene a name/colour entry for every possible bank. Done
+    from the poll timer, because drawing code may not add data."""
+    for sc in scenes:
+        try:
+            s = sc.joydriver
+            while len(s.bank_info) < MAX_BANKS:
+                e = s.bank_info.add()
+                e.color = _BANK_COLORS[(len(s.bank_info) - 1)
+                                       % len(_BANK_COLORS)]
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _duplicate_bank(s, n):
+    """Copy bank `n` (its name, colour and every mapping that belongs to it)
+    into a new bank at the end. Returns (new bank number, mappings copied),
+    or (0, 0) when all 16 banks are in use."""
+    if s.bank_count >= MAX_BANKS:
+        return 0, 0
+    new = s.bank_count + 1
+    while len(s.bank_info) < new:
+        s.bank_info.add()
+    src = s.bank_info[n - 1] if 0 < n <= len(s.bank_info) else None
+    s.bank_count = new
+    if src is not None:
+        dst = s.bank_info[new - 1]
+        dst.name = (src.name + " copy") if src.name else ""
+        dst.color = tuple(src.color)
+    mine = [m for m in s.mappings if m.bank == n]
+    for m in mine:
+        _duplicate_mapping(s, m, bank=new)
+    return new, len(mine)

@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import threading
 
 import bpy
@@ -22,13 +23,18 @@ from .devices import (
     _modules_dir,
     _rescan,
 )
-from .banks import _set_bank
+from .banks import _duplicate_bank, _set_bank
 from .keying import _key_driven, _rec_stop, _rec_toggle
 from .profiles import (
     _ACTION_FIELDS,
     _AUTO_FILE,
     _PROFILE_FIELDS,
     _apply_profile,
+    _build_profile,
+    _invalidate_presets,
+    _store_root,
+    _unique_stem,
+    _write_profile,
     _sub_dict,
     _auto_map,
     _belongs_to,
@@ -41,6 +47,7 @@ from .profiles import (
 from .processing import _return_origin
 from .props import _ACTION_KINDS
 from .drivers import (
+    _duplicate_mapping,
     _add_driver,
     _hovered_index,
     _new_mapping,
@@ -101,6 +108,42 @@ class JOYDRIVER_OT_mapping_add(Operator):
         return {"FINISHED"}
 
 
+class JOYDRIVER_OT_mapping_duplicate(Operator):
+    bl_idname = "joydriver.mapping_duplicate"
+    bl_label = "Duplicate Mapping"
+    bl_description = ("Copy the selected mapping, with all its settings. The "
+                      "copy drives nothing until you point it at a property")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return len(context.scene.joydriver.mappings) > 0
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        src = s.mappings[min(s.active_index, len(s.mappings) - 1)]
+        _duplicate_mapping(s, src)
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_bank_duplicate(Operator):
+    bl_idname = "joydriver.bank_duplicate"
+    bl_label = "Duplicate Bank"
+    bl_description = ("Copy this bank, with its name, colour and all its "
+                      "mappings, into a new bank at the end of the list")
+    bl_options = {"REGISTER", "UNDO"}
+
+    bank: IntProperty(min=1, max=16, options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        new, n = _duplicate_bank(context.scene.joydriver, self.bank)
+        if not new:
+            self.report({"WARNING"}, "All 16 banks are in use")
+            return {"CANCELLED"}
+        self.report({"INFO"}, "Bank %d created with %d mapping(s)" % (new, n))
+        return {"FINISHED"}
+
+
 class JOYDRIVER_OT_mapping_remove(Operator):
     bl_idname = "joydriver.mapping_remove"
     bl_label = "Remove Mapping"
@@ -157,7 +200,8 @@ class JOYDRIVER_OT_learn(Operator):
         description="Assign the Advanced Input's second input instead")
     side: StringProperty(
         default="", options={"HIDDEN", "SKIP_SAVE"},
-        description="A or B: assign that half of a Multi-Source mapping")
+        description="A or B: assign that half of a Multi-Source mapping. "
+                    "P: assign only the positive button of a Button Pair")
 
     @classmethod
     def poll(cls, context):
@@ -174,6 +218,11 @@ class JOYDRIVER_OT_learn(Operator):
                 s.enabled = True
             return {"FINISHED"}
         target = {"A": m.sub_a, "B": m.sub_b}.get(self.side, m)
+        pkey = (context.scene.name, getattr(m, "name", ""))
+        if self.side == "P":
+            _rt["pair_one"].add(pkey)
+        else:
+            _rt["pair_one"].discard(pkey)
         was = target.learning
         if not was and target.source == "WAVE" and \
                 target.wave_gate == "ALWAYS":
@@ -210,6 +259,7 @@ class JOYDRIVER_OT_drive_property(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     use_new: BoolProperty(default=True, options={"HIDDEN", "SKIP_SAVE"})
+    mapping: StringProperty(default="", options={"HIDDEN", "SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):
@@ -223,7 +273,10 @@ class JOYDRIVER_OT_drive_property(Operator):
         index = _hovered_index(prop)   # must run while the button is active
         sc = context.scene
         s = sc.joydriver
-        if self.use_new or not s.mappings:
+        named = s.mappings.get(self.mapping) if self.mapping else None
+        if named is not None:                   # pasted from the view
+            m = named
+        elif self.use_new or not s.mappings:
             m = _new_mapping(s, prop.name or prop.identifier)
         else:
             m = s.mappings[s.active_index]
@@ -260,30 +313,14 @@ class JOYDRIVER_OT_profile_save(Operator):
         if idx not in _rt["joys"]:
             self.report({"ERROR"}, "Select a connected controller first")
             return {"CANCELLED"}
-        cname, guid = _joy_info(idx)
-        label = s.profile_name.strip() or cname
-        maps = [{**{f: getattr(m, f) for f in _PROFILE_FIELDS},
-                 "device2": m.device2, "device2_same": m.device2 == m.device,
-                 "sub_a": _sub_dict(m.sub_a, idx),
-                 "sub_b": _sub_dict(m.sub_b, idx)}
-                for m in s.mappings if _belongs_to(m, idx)]
-        if not maps:
+        label = s.profile_name.strip() or _joy_info(idx)[0]
+        data = _build_profile(s, idx, label)
+        if data is None:
             self.report({"ERROR"}, "No mappings use device %d" % idx)
             return {"CANCELLED"}
-        switches = [{"button": sw.button, "mode": sw.mode,
-                     "target": sw.target}
-                    for sw in s.bank_switches if sw.device == idx]
-        acts = [{f: getattr(a, f) for f in _ACTION_FIELDS}
-                for a in s.actions if a.device == idx]
-        data = {"version": 1, "idx_base": 1, "label": label, "controller": cname,
-                "guid": guid, "mappings": maps,
-                "bank_switches": switches, "bank_count": s.bank_count,
-                "actions": acts}
         stem = _safe_filename(label)
         try:
-            with open(os.path.join(_profile_dir(), stem + ".json"), "w",
-                      encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+            missing = _write_profile(data, stem)
         except OSError as e:
             self.report({"ERROR"}, "Could not write profile: %s" % e)
             return {"CANCELLED"}
@@ -292,7 +329,116 @@ class JOYDRIVER_OT_profile_save(Operator):
             s.profile_pick = stem
         except TypeError:
             pass
-        self.report({"INFO"}, "Saved '%s' (%d mappings)" % (label, len(maps)))
+        msg = "Saved '%s' (%d mappings)" % (label, len(data["mappings"]))
+        if missing:
+            msg += "; %d picture file(s) not found" % missing
+        self.report({"WARNING"} if missing else {"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_preset_save(Operator):
+    bl_idname = "joydriver.preset_save"
+    bl_label = "Save Preset"
+    bl_description = ("Save the selected controller's mappings, bank "
+                      "switches, actions and controller view as a preset in "
+                      "the presets folder. An existing preset is not "
+                      "replaced unless Overwrite is on")
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        try:
+            idx = int(s.profile_device)
+        except ValueError:
+            idx = -1
+        if idx not in _rt["joys"]:
+            self.report({"ERROR"}, "Select a connected controller first")
+            return {"CANCELLED"}
+        label = s.preset_name.strip() or _joy_info(idx)[0]
+        data = _build_profile(s, idx, label)
+        if data is None:
+            self.report({"ERROR"}, "No mappings use device %d" % idx)
+            return {"CANCELLED"}
+        root = _store_root(True, create=True)
+        if s.preset_overwrite:
+            stem = _safe_filename(label)
+        else:
+            stem = _unique_stem(root, label)
+            if stem != _safe_filename(label):
+                data["label"] = label = "%s%s" % (
+                    label, stem[len(_safe_filename(label)):])
+        try:
+            missing = _write_profile(data, stem, preset=True)
+        except OSError as e:
+            self.report({"ERROR"}, "Could not write preset: %s" % e)
+            return {"CANCELLED"}
+        _invalidate_presets()
+        try:
+            s.preset_pick = stem
+        except TypeError:
+            pass
+        msg = "Saved preset '%s' (%d mappings)" % (label, len(data["mappings"]))
+        if missing:
+            msg += "; %d picture file(s) not found" % missing
+        self.report({"WARNING"} if missing else {"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_preset_load(Operator):
+    bl_idname = "joydriver.preset_load"
+    bl_label = "Load Preset"
+    bl_description = ("Apply the preset to the selected controller. Mappings "
+                      "with the same name are updated; missing ones are "
+                      "created; view tabs with the same name are replaced")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        stem = s.preset_pick
+        if not _pick_ok(stem):
+            self.report({"ERROR"}, "No preset selected")
+            return {"CANCELLED"}
+        try:
+            idx = int(s.profile_device)
+        except ValueError:
+            idx = -1
+        if idx not in _rt["joys"]:
+            self.report({"ERROR"}, "Select a connected controller first")
+            return {"CANCELLED"}
+        try:
+            data, updated, created = _apply_profile(s, stem, idx, preset=True)
+        except Exception as e:  # noqa: BLE001
+            self.report({"ERROR"}, "Could not load preset: %s" % e)
+            return {"CANCELLED"}
+        s.enabled = True
+        self.report({"INFO"}, "Loaded preset '%s': %d updated, %d new" % (
+            data.get("label", stem), updated, created))
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_preset_delete(Operator):
+    bl_idname = "joydriver.preset_delete"
+    bl_label = "Delete Preset"
+    bl_description = ("Delete the selected preset file from disk (its "
+                      "pictures too)")
+
+    @classmethod
+    def poll(cls, context):
+        return _pick_ok(context.scene.joydriver.preset_pick)
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        stem = context.scene.joydriver.preset_pick
+        root = _store_root(True)
+        try:
+            os.remove(os.path.join(root, stem + ".json"))
+        except OSError as e:
+            self.report({"ERROR"}, "Could not delete: %s" % e)
+            return {"CANCELLED"}
+        shutil.rmtree(os.path.join(root, "images", stem), ignore_errors=True)
+        _invalidate_presets()
+        self.report({"INFO"}, "Preset deleted")
         return {"FINISHED"}
 
 
@@ -354,6 +500,8 @@ class JOYDRIVER_OT_profile_delete(Operator):
         except OSError as e:
             self.report({"ERROR"}, "Could not delete: %s" % e)
             return {"CANCELLED"}
+        shutil.rmtree(os.path.join(_profile_dir(), "images",
+                                   s.profile_pick), ignore_errors=True)
         _invalidate_profiles()
         self.report({"INFO"}, "Profile deleted")
         return {"FINISHED"}
@@ -598,8 +746,11 @@ class JOYDRIVER_OT_profile_open_folder(Operator):
     bl_label = "Open Profiles Folder"
     bl_description = "Open the folder that stores profile files"
 
+    presets: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
+
     def execute(self, context):
-        bpy.ops.wm.path_open(filepath=_profile_dir())
+        bpy.ops.wm.path_open(
+            filepath=_store_root(self.presets, create=self.presets))
         return {"FINISHED"}
 
 
@@ -612,6 +763,13 @@ def _context_menu(self, context):
                          text="Drive with New Joystick Input", icon="DRIVER")
     op.use_new = True
     s = context.scene.joydriver
+    copied = _rt.get("copied_driver", "")
+    if copied and s.mappings.get(copied) is not None:
+        op = layout.operator(JOYDRIVER_OT_drive_property.bl_idname,
+                             text="Paste Joystick Driver: %s" % copied,
+                             icon="PASTEDOWN")
+        op.use_new = False
+        op.mapping = copied
     if s.mappings:
         active = s.mappings[min(s.active_index, len(s.mappings) - 1)]
         op = layout.operator(JOYDRIVER_OT_drive_property.bl_idname,

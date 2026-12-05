@@ -20,6 +20,40 @@ def _new_mapping(settings, base="Input"):
     return m
 
 
+_SKIP_COPY = {"rna_type", "name", "prev_name", "learning", "learning2"}
+
+
+def _copy_props(src, dst):
+    """Copy every property of one property group onto another, including
+    the nested ones (the halves of a Multi-Source input)."""
+    for p in src.bl_rna.properties:
+        pid = p.identifier
+        if pid in _SKIP_COPY or p.is_readonly:
+            continue
+        if p.type == "POINTER":
+            sub = getattr(src, pid, None)
+            if sub is not None and getattr(dst, pid, None) is not None:
+                _copy_props(sub, getattr(dst, pid))
+        elif p.type == "COLLECTION":
+            continue
+        else:
+            setattr(dst, pid, getattr(src, pid))
+
+
+def _duplicate_mapping(settings, src, bank=None):
+    """A copy of mapping `src`, named "<name> copy" and selected. It drives
+    nothing until it is pointed at a property. `bank` overrides its bank."""
+    from .common import _eff_source
+    m = _new_mapping(settings, src.name + " copy")
+    _copy_props(src, m)
+    _copy_props(src, m)         # again: a changed source resets the range
+    if bank is not None:
+        m.bank = bank
+    m.prev_source = _eff_source(m)
+    m.prev_name = m.name
+    return m
+
+
 def _target_from_context(context):
     ptr = getattr(context, "button_pointer", None)
     prop = getattr(context, "button_prop", None)

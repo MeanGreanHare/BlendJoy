@@ -4,6 +4,7 @@
 import json
 import os
 import re
+import shutil
 import time
 
 import bpy
@@ -24,7 +25,7 @@ _ACTION_FIELDS = ("kind", "input", "index", "frames", "advance", "repeat",
 # adv_input .. combine come right after "index" so their update callbacks
 # settle before the saved output range is applied.
 _PROFILE_FIELDS = ("name", "icon_path", "source", "index", "adv_input", "src2", "index2",
-                   "combine", "deadzone", "invert",
+                   "combine", "trigger", "deadzone", "invert",
                    "axis_range", "axis_mode", "hat_mode", "button_mode", "out_min", "out_max",
                    "out_degrees", "rate_speed", "rate_tap", "rate_tap_time", "pulse_hold", "step_amount", "step_limit", "smoothing", "bank", "curve", "curve_strength",
                    "transition", "rise_time", "fall_time", "ramp_curve",
@@ -34,7 +35,8 @@ _PROFILE_FIELDS = ("name", "icon_path", "source", "index", "adv_input", "src2", 
 
 
 # The settings of one input (a Multi-Source mapping stores two of these).
-_INPUT_FIELDS = ("source", "index", "deadzone", "invert", "axis_range",
+_INPUT_FIELDS = ("source", "index", "trigger", "deadzone", "invert",
+                 "axis_range",
                  "axis_mode", "hat_mode",
                  "button_mode", "out_min", "out_max", "out_degrees",
                  "rate_speed", "rate_tap", "rate_tap_time", "pulse_hold", "step_amount", "step_limit", "smoothing",
@@ -77,6 +79,8 @@ def _belongs_to(m, idx):
         return m.sub_a.device == idx or m.sub_b.device == idx
     if m.source == "WAVE":
         return m.wave_gate != "ALWAYS" and m.device == idx
+    if m.source == "BUTTON_PAIR":
+        return idx in (m.device, m.device2)
     return m.device == idx
 
 _dev_items = []      # kept alive: Blender needs enum item lists to persist
@@ -86,18 +90,69 @@ _profile_items_cache = []
 _profile_dir_cache = []
 
 
+def _import_visual_profiles(d):
+    """Once: copy profiles, presets, pictures and nicknames saved by the
+    separate BlendJoyVisual add-on (which this version replaces) into this
+    add-on's folder. Nothing already here is overwritten."""
+    marker = os.path.join(d, ".imported_from_visual")
+    try:
+        if os.path.exists(marker):
+            return
+        old = bpy.utils.extension_path_user(
+            (__package__ or "").rsplit(".", 1)[0] + ".blendjoyvisual",
+            path="profiles", create=False)
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        if os.path.isdir(old) and os.path.abspath(old) != os.path.abspath(d):
+            for root, _dirs, files in os.walk(old):
+                rel = os.path.relpath(root, old)
+                dest = d if rel == "." else os.path.join(d, rel)
+                os.makedirs(dest, exist_ok=True)
+                for name in files:
+                    target = os.path.join(dest, name)
+                    if not os.path.exists(target):
+                        shutil.copy2(os.path.join(root, name), target)
+        with open(marker, "w") as f:
+            f.write("done\n")
+    except OSError:
+        pass
+
+
 def _profile_dir():
     if _profile_dir_cache:
         return _profile_dir_cache[0]
     try:
         d = bpy.utils.extension_path_user(
             __package__, path="profiles", create=True)
+        _import_visual_profiles(d)
     except Exception:  # noqa: BLE001  (not installed as an extension)
         d = os.path.join(bpy.utils.user_resource("CONFIG"),
                          "blendjoy_profiles")
         os.makedirs(d, exist_ok=True)
     _profile_dir_cache.append(d)
     return d
+
+
+def _store_root(preset=False, create=False):
+    """The folder of profiles, or of presets (a subfolder of it). Pictures
+    of the controller view go in an "images" subfolder of either."""
+    d = _profile_dir()
+    if preset:
+        d = os.path.join(d, "presets")
+        if create:
+            os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _unique_stem(root, label):
+    """A file stem for `label` that no file in `root` uses yet."""
+    base = _safe_filename(label)
+    stem, n = base, 1
+    while os.path.exists(os.path.join(root, stem + ".json")):
+        n += 1
+        stem = "%s %d" % (base, n)
+    return stem
 
 
 def _safe_filename(label):
@@ -118,6 +173,221 @@ def _joy_info(i):
     except Exception:  # noqa: BLE001
         guid = name
     return name, guid
+
+
+# ---- the controller view in a profile ------------------------------------
+
+_VT_FIELDS = ("name", "bank")
+_VE_FIELDS = ("kind", "name", "text", "font_size", "align", "mapping",
+              "x2", "y2", "bend", "thickness", "arrow", "shape_saved",
+              "dash", "use_fill", "fill_opacity", "corner", "ellipse",
+              "x", "y", "w", "h", "shape", "show_label",
+              "use_rest", "use_neg", "use_max", "use_min")
+_VE_COLORS = ("color", "color_rest", "color_neg", "color_max", "color_min",
+              "text_color", "line_color", "fill_color")
+_VL_FIELDS = ("image", "show", "opacity", "fade", "fit")
+
+
+def _collect_visual(s, idx, names):
+    """The tabs of the controller view that belong to controller `idx`: tabs
+    tied to it, and untied tabs that show one of its mappings (`names`)."""
+    out = []
+    for t in s.vis_tabs:
+        elems = [e for e in s.vis_elems if e.tab == t.uid]
+        if not (t.device == idx or
+                (t.device == 0 and any(e.mapping in names for e in elems))):
+            continue
+        tab = {f: getattr(t, f) for f in _VT_FIELDS}
+        tab["bound"] = t.device == idx
+        tab["elements"] = []
+        for e in elems:
+            d = {f: getattr(e, f) for f in _VE_FIELDS}
+            for c in _VE_COLORS:
+                d[c] = list(getattr(e, c))
+            d["layers"] = [{f: getattr(l, f) for f in _VL_FIELDS}
+                           for l in e.layers]
+            tab["elements"].append(d)
+        out.append(tab)
+    return out
+
+
+def _export_images(visual, root, stem):
+    """Copy the pictures of `visual` into <root>/images/<stem>/ and point the
+    saved layers at the copies (a path relative to `root`). Returns how many
+    picture files could not be found."""
+    dst_dir = os.path.join(root, "images", stem)
+    absdst = os.path.abspath(dst_dir)
+    used, names, missing = {}, set(), 0
+    layers = [ly for tab in visual for el in tab["elements"]
+              for ly in el["layers"] if ly.get("image")]
+    for ly in layers:            # pictures already in place keep their name
+        src = os.path.abspath(bpy.path.abspath(ly["image"]))
+        if os.path.dirname(src) == absdst and os.path.isfile(src):
+            names.add(os.path.basename(src))
+    for ly in layers:
+        src = os.path.abspath(bpy.path.abspath(ly["image"]))
+        if src in used:
+            ly["image"] = used[src]
+            continue
+        if not os.path.isfile(src):
+            missing += 1
+            continue
+        if os.path.dirname(src) == absdst:
+            name = os.path.basename(src)
+        else:
+            base, ext = os.path.splitext(os.path.basename(src))
+            name, n = base + ext, 1
+            while name in names:
+                n += 1
+                name = "%s_%d%s" % (base, n, ext)
+            os.makedirs(dst_dir, exist_ok=True)
+            shutil.copy2(src, os.path.join(dst_dir, name))
+        names.add(name)
+        used[src] = ly["image"] = "images/%s/%s" % (stem, name)
+    if os.path.isdir(dst_dir):          # drop pictures no layer uses now
+        for f in os.listdir(dst_dir):
+            if f not in names and os.path.isfile(os.path.join(dst_dir, f)):
+                try:
+                    os.remove(os.path.join(dst_dir, f))
+                except OSError:
+                    pass
+        try:
+            os.rmdir(dst_dir)           # only succeeds when empty
+        except OSError:
+            pass
+    return missing
+
+
+def _apply_visual(s, tabs, root, idx):
+    """Put saved tabs into the controller view. A tab with the same name is
+    replaced, so loading twice does not pile up copies."""
+    from .visual import _new_tab
+    for td in tabs:
+        if not isinstance(td, dict):
+            continue
+        name = td.get("name") or "Tab"
+        if any(t.name == name and t.lock for t in s.vis_tabs):
+            continue                    # a locked layout is not replaced
+        for k in range(len(s.vis_tabs) - 1, -1, -1):
+            if s.vis_tabs[k].name == name:
+                uid = s.vis_tabs[k].uid
+                for j in range(len(s.vis_elems) - 1, -1, -1):
+                    if s.vis_elems[j].tab == uid:
+                        s.vis_elems.remove(j)
+                s.vis_tabs.remove(k)
+        t = _new_tab(s, name)
+        try:
+            t.bank = int(td.get("bank", 0))
+        except (TypeError, ValueError):
+            pass
+        t.device = idx if td.get("bound") else 0
+        for ed in td.get("elements", []):
+            if not isinstance(ed, dict):
+                continue
+            e = s.vis_elems.add()
+            e.tab = t.uid
+            for f in _VE_FIELDS:
+                if f in ed:
+                    try:
+                        setattr(e, f, ed[f])
+                    except (TypeError, ValueError):
+                        pass
+            for c in _VE_COLORS:
+                if c in ed:
+                    try:
+                        setattr(e, c, tuple(ed[c]))
+                    except (TypeError, ValueError):
+                        pass
+            for ld in ed.get("layers", []):
+                ly = e.layers.add()
+                for f in _VL_FIELDS:
+                    if f in ld:
+                        v = ld[f]
+                        if f == "image" and isinstance(v, str) \
+                                and v.startswith("images/"):
+                            v = os.path.join(root, *v.split("/"))
+                        try:
+                            setattr(ly, f, v)
+                        except (TypeError, ValueError):
+                            pass
+    s.vis_active_tab = max(0, min(s.vis_active_tab, len(s.vis_tabs) - 1))
+    s.vis_active_elem = -1
+
+
+def _build_profile(s, idx, label):
+    """Everything that belongs to controller `idx`, as a dict ready to save,
+    or None when no mapping uses it."""
+    cname, guid = _joy_info(idx)
+    maps = [{**{f: getattr(m, f) for f in _PROFILE_FIELDS},
+             "device2": m.device2, "device2_same": m.device2 == m.device,
+             "sub_a": _sub_dict(m.sub_a, idx),
+             "sub_b": _sub_dict(m.sub_b, idx)}
+            for m in s.mappings if _belongs_to(m, idx)]
+    if not maps:
+        return None
+    switches = [{"button": sw.button, "mode": sw.mode, "target": sw.target}
+                for sw in s.bank_switches if sw.device == idx]
+    acts = [{f: getattr(a, f) for f in _ACTION_FIELDS}
+            for a in s.actions if a.device == idx]
+    visual = _collect_visual(s, idx, {m["name"] for m in maps})
+    data = {"version": 1, "idx_base": 1, "label": label, "controller": cname,
+            "guid": guid, "mappings": maps,
+            "bank_switches": switches, "bank_count": s.bank_count,
+            "actions": acts}
+    if visual:
+        data["visual"] = visual
+    return data
+
+
+def _write_profile(data, stem, preset=False):
+    """Write a profile or preset, copying its pictures next to it. Returns
+    how many pictures were missing."""
+    root = _store_root(preset, create=True)
+    missing = _export_images(data.get("visual", []), root, stem)
+    with open(os.path.join(root, stem + ".json"), "w",
+              encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    return missing
+
+
+_preset_cache = {"stamp": None, "items": [], "checked": 0.0}
+
+
+def _invalidate_presets():
+    _preset_cache["stamp"] = None
+    _preset_cache["checked"] = 0.0
+
+
+def _read_presets():
+    """List of (stem, data) for every readable preset file."""
+    now = time.monotonic()
+    c = _preset_cache
+    if c["stamp"] is not None and now - c["checked"] < 1.0:
+        return c["items"]
+    c["checked"] = now
+    d = _store_root(True)
+    stamp = []
+    try:
+        for e in os.scandir(d):
+            if e.name.lower().endswith(".json"):
+                st = e.stat()
+                stamp.append((e.name, st.st_mtime_ns, st.st_size))
+    except OSError:
+        pass
+    stamp = tuple(sorted(stamp))
+    if stamp == c["stamp"]:
+        return c["items"]
+    items = []
+    for name, _mt, _sz in stamp:
+        try:
+            with open(os.path.join(d, name), "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(data, dict) and isinstance(data.get("mappings"), list):
+            items.append((name[:-5], data))
+    c.update(stamp=stamp, items=items)
+    return items
 
 
 _AUTO_FILE = "autoload.index"
@@ -213,11 +483,12 @@ def _upgrade_profile(data):
     return data
 
 
-def _apply_profile(s, stem, idx):
-    """Apply profile `stem` to device `idx` on settings `s`.
+def _apply_profile(s, stem, idx, preset=False):
+    """Apply profile (or preset) `stem` to device `idx` on settings `s`.
     Same-named mappings are updated in place; missing ones are created.
     Returns (data, updated, created). Raises on read errors."""
-    with open(os.path.join(_profile_dir(), stem + ".json"), "r",
+    root = _store_root(preset)
+    with open(os.path.join(root, stem + ".json"), "r",
               encoding="utf-8") as f:
         data = _upgrade_profile(json.load(f))
     updated = created = 0
@@ -296,6 +567,8 @@ def _apply_profile(s, stem, idx):
         _rt["act_last"] = {}
         _rt["act_press"] = {}
         _rt["rec"] = None
+    if isinstance(data.get("visual"), list):
+        _apply_visual(s, data["visual"], root, idx)
     return data, updated, created
 
 
@@ -363,3 +636,17 @@ def _profile_items(self, context):
     _profile_items_cache = _pad_items(self, "profile_pick", items,
                                       lambda k: "NONE:%d" % k)
     return _profile_items_cache
+
+
+def _preset_items(self, context):
+    global _preset_items_cache
+    items = [(stem, d.get("label", stem), d.get("controller", ""))
+             for stem, d in _read_presets()]
+    if not items:
+        items = [("NONE", "(no presets)", "")]
+    _preset_items_cache = _pad_items(self, "preset_pick", items,
+                                     lambda k: "NONE:%d" % k)
+    return _preset_items_cache
+
+
+_preset_items_cache = []

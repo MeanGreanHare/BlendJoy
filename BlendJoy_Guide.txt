@@ -1,6 +1,14 @@
 BLENDJOY - USER GUIDE
 =====================
 
+This version includes the visual controller view, named and
+colour-coded banks, presets, triggers and everything else that was
+developed as BlendJoyVisual, which it replaces. Do not enable both: if
+BlendJoyVisual is still enabled the panel shows a warning. Your .blend
+files, drivers and profiles work unchanged; the first time this
+version runs it copies the profiles, presets, pictures and nicknames
+that BlendJoyVisual saved (nothing already here is overwritten).
+
 BlendJoy lets you map the axes, buttons and hats of a joystick,
 gamepad, wheel or throttle to Blender drivers, so you can animate and
 control properties live with a physical controller.
@@ -119,7 +127,9 @@ and current output value. Mappings in an inactive bank are greyed out.
                   as axes: a button press waits about 0.3 s in case an
                   axis moves too, so button learning has a short delay.
   Device          Which controller (see the Devices list for numbers).
-  Index           Which axis, button or hat on that device.
+  Index           Which axis, button or hat on that device. Devices and
+                  inputs are numbered from 1, like the labels on a
+                  controller: the button marked 6 is Index 6.
   Bank            Which bank the mapping belongs to (see Banks below).
                   0 = active in every bank.
 
@@ -254,6 +264,171 @@ in profiles.
 
 
 -------------------------------------------------------------------------
+NUMBERING, ALIASES AND AUTOMATIC NAMES
+-------------------------------------------------------------------------
+Numbering: devices, axes, buttons and hats all start at 1, so the button
+printed "6" on a controller is Index 6. Files and profiles made with an
+earlier version counted from 0; they are shifted up by one automatically
+the first time they are opened (once per file or profile), so existing
+mappings keep working.
+
+Aliases: the Devices section lists each detected controller on one line:
+its number, its technical name and, beside it, an Alias field. An alias
+belongs to the controller (identical controllers get separate entries),
+is saved in the .blend, and is also remembered in a nicknames.json file
+next to the profiles so new files pick it up. (It was called "Nickname" in
+earlier versions; saved aliases carry over.) The Devices section can be
+collapsed by clicking its title; the refresh button stays in the title bar.
+
+Automatic names: when "Name from Input" is on (the box under Learn Input,
+on by default), finishing Learn Input renames the mapping after its input:
+
+    Stick.B6    button 6 on the device with the alias "Stick"
+    Stick.A2    axis 2
+    Stick.Hx1   hat 1, left/right      Stick.Hy1   hat 1, up/down
+    Dev3.B6     a device with no alias is called Dev<number>
+
+The letter tells buttons and axes with the same number apart, so names
+stay unique. A Multi-Source mapping or an Advanced Input pair joins both
+inputs: Stick.A1+A2, or Stick.B6+Ped.A1 when the devices differ. Waves keep
+their names. The mapping's drivers follow the rename. A name that is
+already taken gets a .001 suffix.
+
+The Name Format field (in the Devices box) changes the pattern. {device}
+is the alias, {dev} the device number, {kind} the letter (A, B, Hx or
+Hy) and {n} the number. For example "{device}.{n}" gives Stick.6. Turn the
+box off to keep the names you type yourself.
+
+-------------------------------------------------------------------------
+ERRORS IN THE CONSOLE
+-------------------------------------------------------------------------
+If something inside BlendJoy fails (the poll loop, a panel, the mapping
+list), the error is printed to Blender's console with its traceback. The
+same error from the same place is printed 5 times and then no longer, so a
+problem that repeats on every redraw or poll (for example a controller that
+was switched off) cannot flood the console. The red "Poll error" message in
+the panel stays visible. (Blender's own warnings, such as "matches no enum", are fixed at the source: when a controller or profile disappears, the Controller / Profile / Show dropdowns keep a "(not connected)" or "(not available)" entry instead.) To see the error again, restart Blender or
+disable and enable BlendJoy.
+
+-------------------------------------------------------------------------
+WII REMOTE (LINUX)
+-------------------------------------------------------------------------
+On Linux, the kernel driver turns one Wii Remote into several input
+devices: the buttons, the accelerometer, the Motion Plus gyroscope, the
+Nunchuk, and so on. SDL (which pygame uses) ignores the accelerometer,
+Motion Plus and Nunchuk devices, and it also misses the D-pad, + and -
+buttons, because the kernel reports those as keyboard keys.
+
+BlendJoy therefore reads these devices directly (no extra software needed)
+and lists each one in the Devices box, numbered after the controllers SDL
+found:
+
+  Nintendo Wii Remote               buttons A, B, 1, 2, Home, + and -, the
+                                    D-pad as four buttons AND as one hat
+  Nintendo Wii Remote Accelerometer 3 axes
+  Nintendo Wii Remote Motion Plus   3 axes (gyroscope)
+  Nintendo Wii Remote Nunchuk       stick (2 axes), 3 accelerometer axes,
+                                    C and Z buttons
+
+Use Learn Input as usual, or set the device and index by hand. The Live
+Monitor names the pressed Wii buttons, for example "7 (A)".
+
+  - Plug in or remove the Nunchuk at any time; the list updates within a
+    second or two. If Motion Plus or the Nunchuk doesn't show up, press the
+    refresh button in the Devices box.
+  - The IR camera is left out on purpose (it drains the battery).
+  - Axes are scaled to -1..1 from the sensor's own range. The accelerometer
+    includes gravity, so it rests at a non-zero value; Speed mode or the
+    Dead Zone can help, and Invert flips an axis.
+  - The D-pad hat works with Hat Mode: Absolute, Speed or Increment.
+  - Reading these devices needs read access to /dev/input/event*. If the
+    Devices box says "No read access", add your user to the 'input' group
+    ("sudo usermod -aG input $USER", then log out and in), or add a udev
+    rule. The sensors only start sending data once something opens them,
+    which BlendJoy does while it is enabled.
+  - This only applies on Linux. On Windows and macOS the Wii Remote needs
+    other software to look like a normal controller.
+
+-------------------------------------------------------------------------
+LIST ICONS
+-------------------------------------------------------------------------
+Each mapping can have its own icon in the list, in place of the default
+driver icon. In the configuration box, use the "Icon" field (the folder
+button opens a file browser). Clear the field (or right-click it and choose
+Reset to Default Value) to go back to the default icon.
+
+  PNG   Works directly, and transparency is kept. JPG, BMP, TGA, TIFF and
+        WebP files also work.
+  SVG   Blender cannot read SVG itself, so BlendJoy converts it to a small
+        PNG using rsvg-convert, Inkscape or ImageMagick (magick / convert),
+        whichever it finds installed. This happens once, in the
+        background, and the result is kept in the extension's user folder.
+        If none of them is installed, the field shows a message: install
+        one, or use a PNG.
+
+Icons are small (about 32 pixels in the list), so simple, high-contrast
+artwork reads best. Edited image files are picked up automatically. The
+icon path is saved in the .blend and in profiles; a file that is missing on
+another computer just falls back to the default icon there.
+
+-------------------------------------------------------------------------
+LIST FILTER (SHOW)
+-------------------------------------------------------------------------
+The "Show" dropdown above the mapping list limits the list to one
+controller. Choices: All Inputs, each controller (detected ones, plus any a
+mapping uses), Multi-Source, and Waves (no device).
+
+  - A mapping that pairs two controllers (Advanced Input) shows under both.
+  - A Multi-Source mapping shows only under "Multi-Source", even when both
+    of its inputs are on the same controller.
+  - A wave generator shows under the controller whose button gates it;
+    waves that always run show under "Waves (no device)".
+
+The Live Monitor section also holds Performance Stats now: tick the box
+on the "Performance Stats" line to turn the timings on.
+
+-------------------------------------------------------------------------
+4A2. AXIS MODE: ABSOLUTE OR SPEED
+-------------------------------------------------------------------------
+Axis inputs have an Axis Mode setting.
+
+  Absolute   The stick position sets the value directly (the original
+             behavior).
+  Speed      The stick position sets how fast the value changes. Pushing
+             further moves it faster; returning the stick to the centre
+             leaves the value where it is. The value stops at Output Min
+             and Output Max.
+
+Hat Increment: set Hat Mode to Increment. Each press of the hat is one
+step: one direction adds the Step, the opposite subtracts it, and the
+value stops at +/- the Limit. Holding the hat gives a single step.
+
+Return to Origin: the same button appears for buttons and hats in
+Increment mode, where it resets the count to zero (the next press starts
+again from the first step). The value updates in the viewport at once.
+
+In Speed mode:
+  - Speed is in output units per second at full deflection (degrees per
+    second when Degrees is on). Switching Degrees changes an untouched
+    Speed of 1 to 90 and back, so the sweep time stays the same.
+  - Range: Full moves the value both ways; Positive half moves it only up
+    (the + side of the stick); Negative half moves it only down.
+  - Dead Zone and Response Curve still shape the stick. Smoothing is hidden.
+  - Nothing to "pick up" after a bank switch: the value just continues
+    from where it was.
+  - Buttons and hats have Speed too (Mode on a button, Hat Mode on a
+    hat): hold to move the value, release to stop. On a button, Invert
+    moves it the other way; on a hat the two directions move it up and
+    down.
+  - Tap Returns to Origin (buttons and hats): a press shorter than the Tap
+    Time returns the value to its origin; holding longer moves it. The
+    value starts moving only after the Tap Time has passed, so a tap does
+    not nudge it first.
+  - "Return to Origin" sends the value back to zero (kept inside Output
+    Min / Max). In a Multi-Source each half has its own button.
+  - It also works in each half of a Multi-Source.
+
+-------------------------------------------------------------------------
 4B. ADVANCED INPUT (PAIRING TWO INPUTS)
 -------------------------------------------------------------------------
 
@@ -354,6 +529,45 @@ Notes:
   in the profile of each controller it uses.
 
 -------------------------------------------------------------------------
+4D. BUTTON PAIR (TWO BUTTONS AS ONE + / - INPUT)
+-------------------------------------------------------------------------
+A Button Pair makes two buttons act like one hat direction pair: one
+button pushes the value positive, the other pushes it negative. Pick
+"Button Pair" as the mapping's Source.
+
+  Positive button (+)   Device and Index of the button that raises the
+                        value. The record button beside it learns just
+                        this one.
+  Negative button (-)   Device and Index of the button that lowers it.
+                        The record button beside it learns just this one.
+
+The two buttons can be on different controllers. "Learn Pair" asks for the
+positive button first and then the negative one ("Press the positive
+button...", then "Press the negative button..."). Only buttons are taken
+while learning a pair: axis and hat movement is ignored.
+
+The input reads +1 while only the positive button is down, -1 while only
+the negative one is down, and 0 when neither or both are. After that it
+is treated exactly like a hat, so you get the hat's settings:
+
+  Absolute    -1, 0 and +1 map to the output minimum, middle and maximum
+              (with Smoothing or a timed transition, as for hats).
+  Speed       holding + raises the value, holding - lowers it, and
+              releasing leaves it where it is. Return to Origin and Tap
+              Returns to Origin work as for hats.
+  Increment   each press of + adds one step, each press of - subtracts one.
+
+Invert swaps the two buttons. Bank, Output range, Return to Origin and the
+list icon work as for any mapping. Advanced Input is not offered for a pair.
+
+In the mapping list a pair shows as "Dev1 Btn +3 -4". With "Name from
+Input" the mapping is named after both buttons: Stick.B3+B4.
+
+A .blend file that uses a Button Pair needs a version of BlendJoy that
+knows this source (0.2.1 or newer).
+
+
+-------------------------------------------------------------------------
 5. DRIVERS
 -------------------------------------------------------------------------
 
@@ -424,9 +638,24 @@ Set up:
      Next Bank        Each press moves to the next bank, wrapping around.
      Previous Bank    Each press moves to the previous bank, wrapping.
 
-The row of numbered buttons in the Banks section shows the active bank
-and lets you click to switch it. The main panel shows "Active bank: N of
-M". You can learn and edit mappings in any bank, whichever is active.
+The Banks section sits directly above the mapping list; its title shows
+the name of the active bank. Each bank has one row:
+
+  [colour swatch] [name field] [dot] [speaker]
+
+- The colour swatch gives the bank its colour. Banks start with 16
+  different colours; click the swatch to change it.
+- The name field names the bank (empty shows "Bank 1", "Bank 2" ...).
+- The dot selects the bank. The filled dot is the active bank.
+- The speaker mutes that bank's drivers.
+
+"Mute Inactive Banks" and the pickup option are in the same section. The
+names and colours are saved in the .blend file. Wherever a bank number is
+typed (a mapping's Bank, a switch button's Target, an action's Mute Bank)
+a line under the field shows that bank's name. In the mapping list a
+mapping in a bank shows the bank's colour swatch and its name (or "B2" for
+an unnamed bank). You can learn and edit mappings in any bank, whichever
+is active.
 
 Behavior:
 - A mapping in an inactive bank holds its last value. It does not reset.
@@ -458,8 +687,10 @@ Action buttons
                  "Then Jump" moves the frame on after keying (for
                  example 2 keys the values and steps two frames, ready
                  for the next pose). 0 stays on the frame.
-    Mute         Each press toggles "Mute Drivers", so one button can
-                 switch between live control and playing back keys.
+    Mute         Each press toggles muting: of all drivers (the "Mute
+                 Drivers" switch), of one bank, or of one mapping, as
+                 chosen in its settings. One button can switch between
+                 live control and playing back keys.
                  Recording while playing: with "Long Press Records"
                  ticked (the default for new Key Buttons), the button
                  tells a short press from a long one:
@@ -497,8 +728,23 @@ Notes
   Tick "Mute Drivers" at the top of the Actions section (or use a
   Mute action button) to switch every BlendJoy driver off so the
   keyframes play back. Untick it to take live control again. New drivers
-  you create while it is ticked start muted. While drivers are muted,
+  you create while it is ticked start muted. While every driver is muted,
   keyframing is refused, because the live value is no longer available.
+- Selective mute: you can mute just some drivers, so a recorded animation
+  plays back while the driver you are controlling stays live (for
+  example, to layer a new take over earlier ones):
+    One mapping   The speaker icon at the right of its row in the mapping
+                  list. Muted = the keyframes on that mapping's
+                  properties play.
+    One bank      The speaker button under bank 1, 2, 3... in the Banks
+                  section. Mappings in bank 0 (every bank) are not affected.
+    Inactive      "Mute Inactive Banks": every bank except the active one
+    banks         is muted, and this follows the bank when you switch.
+  A driver is muted if any of these applies (or Mute Drivers is ticked).
+  Keyframing and recording skip muted drivers (the count of skipped
+  drivers is shown), so only the live ones get new keys.
+- A Mute action button can toggle all drivers, one bank or one mapping:
+  choose "Mute" for the target in its settings.
 - Mappings in an inactive bank are keyed too: their value is whatever
   they last held.
 - Actions are saved in the .blend file and in controller profiles, like
@@ -610,7 +856,7 @@ Viewport stutters or lags when a driver is active
     the same error message repeating while you move the stick. Turn off
     or uninstall the add-on named in the traceback (BlenderKit and a
     Modifier Tools extension that is not compatible with Blender 5.x
-    caused exactly this). The Performance Stats section shows whether
+    caused exactly this). The Performance Stats part of the Live Monitor section shows whether
     the plugin or Blender is using the time. Lowering Poll Rate, raising
     Min Change and switching off the Live Monitor also help.
 
@@ -638,3 +884,176 @@ A mapping from a saved profile or old file has the wrong range
 - Polling only runs while the header checkbox is on.
 - The plugin's data lives on the scene, so each scene can have its own
   mappings and banks.
+
+
+=====================================================================
+THE CONTROLLER VIEW (BlendJoy 0.3.0, stage 2)
+=====================================================================
+Open it with "Open Controller View" in the BlendJoy panel (new window),
+or pick "BlendJoy" (monkey icon) from any editor's Editor Type menu.
+Blender decides where that entry sits in the menu; it is listed with the
+node editors, not under Animation.
+
+In the view
+  Tabs along the top: click to select, right-click to rename / tie to a
+  bank or controller, "+" adds one. A tab tied to a bank takes its colour.
+  Bank strip along the bottom: click to switch bank, right-click to
+  rename and recolour.
+  Elements: click selects, drag moves, the square at the corner resizes
+  (Shift keeps the shape, Alt turns snapping off). Esc cancels a drag.
+  Mouse wheel / middle mouse zoom and pan.
+
+Sidebar (N, tab "BlendJoy")
+  Tabs and Banks, Elements (with "Add Element per Mapping"), Pictures,
+  View settings (snap, grid, bank strip).
+
+Pictures (layers of an element, drawn bottom to top)
+  PNG, JPG or SVG. Show: Always, At rest, While active, Positive only,
+  Negative only. Fade follows the input value. Elements of another bank
+  are dimmed. Enable the controller (polling) to see inputs react.
+
+Not yet: notes and editing polish (stage 3).
+
+Duplicating (0.3.1)
+  Input: the duplicate button beside the mapping list copies the selected
+  mapping with all its settings as "<name> copy". It drives nothing until
+  you point it at a property.
+  Bank: the duplicate button on a bank row creates a new bank at the end
+  with the same name ("... copy") and colour, and a copy of every mapping
+  that belongs to the source bank. Mappings set to "all banks" are not
+  copied. Works in the properties panel and in the view's sidebar; needs a
+  free bank (16 maximum).
+
+Profiles, pictures and presets (0.3.2)
+  A profile now also saves the controller view for its controller: the
+  tabs tied to it, and untied tabs that show one of its mappings, with
+  their elements and picture layers. Loading replaces tabs of the same name
+  and leaves other tabs alone. Profiles saved before 0.3.2 have no view and
+  leave yours untouched.
+  Pictures are copied into  <profiles folder>/images/<profile name>/  and
+  the profile points at the copies, so it keeps working when the originals
+  move. Saving again removes copies no layer uses any more; deleting a
+  profile deletes its pictures. A picture file that cannot be found is
+  reported when saving and keeps its old path.
+  Presets (Profiles panel, "Presets"): the same content, saved in
+  <profiles folder>/presets/ with pictures in presets/images/. They are not
+  tied to one controller, never auto-load, and saving never replaces an
+  existing preset unless "Overwrite Same Name" is ticked (otherwise "Pad 2",
+  "Pad 3"...). Use them for setups you want to keep safe or reuse.
+
+Trigger axes (0.3.3)
+  Many triggers rest at -1 and read +1 fully pulled, which made them look
+  pressed. Tick "Trigger" (directly above Axis Mode, on Axis inputs) and the
+  resting position counts as 0 and a full pull as 1. The whole pull spans
+  Output Min..Max, so the Range setting is hidden for a trigger; Invert
+  gives the maximum at rest. The output at rest is unchanged from before
+  (Output Min). The checkbox is not offered together with Advanced Input,
+  works in both halves of a Multi-Source input, and is saved in profiles.
+
+Colour slots (0.3.4)
+  An element's shape now has five colours (sidebar, Elements, "Colours"):
+  Rest, Positive, Negative, Maximum, Minimum. Tick a slot's box to use its
+  own colour; an unticked slot falls back: Negative -> Positive, Maximum ->
+  Positive, Minimum -> Negative, Rest -> the default grey. So existing
+  elements look exactly as before until you tick something.
+  Rest is the colour at 0. As the input moves positive (a pressed button
+  counts as positive) the shape blends from Rest toward Positive, and over
+  the last 15% of travel toward Maximum. The same for negative values with
+  Negative and Minimum. Colours are copied with duplicated elements and
+  saved in profiles and presets.
+
+Labels, text, images, selection and right-click (0.4.0)
+  Labels of input elements are now centred on the element.
+  Free items (sidebar, Elements: Label, Text Block, Image): a label or text
+  block is wrapped to its box (resize it to change the wrapping), with size,
+  alignment and colour; type \n in the text for a new line. An Image is a
+  picture that does not react to input; it uses the same Pictures settings
+  as other elements. They move and resize like any element, and are saved
+  in profiles and presets.
+  Selection is in sync: clicking an element in the view selects its input
+  in the mapping list, and selecting an input in the list selects its
+  element (switching to the first tab that shows it). That input is the one
+  used by "Drive with Joystick: <name>" in a property's right-click menu.
+  Right-click an element in the view: "Copy as New Driver" (selects its
+  input for Drive with Joystick and copies its driver path to the
+  clipboard), Duplicate, Remove. Blender gives scripts no access to its own
+  driver clipboard, so you then right-click the property and choose
+  "Drive with Joystick: <name>" instead of "Paste Driver".
+
+0.5.0: picture colour, automatic shape, double-click, locks, lines
+  Picture colour: pictures were drawn darker than the file because the
+  view's drawing does a colour conversion nothing undoes. Pictures are now
+  loaded as Non-Color copies of their own (your own image datablocks are
+  not touched). View > "Correct Picture Brightness" turns this off if a
+  picture looks too bright in your Blender.
+  Automatic shape: an input element that shows a picture drops its Shape
+  (the picture takes its place). When the picture is removed, or the file
+  is missing or unusable, the shape comes back as it was.
+  Double-click a label or text block to edit its text (and size). On an
+  input element or image it edits the label.
+  Locks: the padlock in the Tabs list locks that layout against editing:
+  no adding, removing, moving, resizing, retyping or recolouring, and a
+  profile load will not replace it. You can still select elements, copy
+  drivers and use "Drive with Joystick". Duplicating a tab gives an
+  unlocked copy.
+  Lines, arrows and curves (sidebar, Elements: Line, Arrow, Curve): drag the
+  square handles at the ends, drag the white handle in the middle to bend
+  the line into a curve, drag the line itself to move it. Thickness, colour
+  and arrowheads (none, end, start, both) are in the sidebar. Lines do not
+  react to input.
+
+0.5.1: Copy as New Driver from the view
+  Blender's own "Paste Driver" only understands drivers copied by Blender's
+  own "Copy as New Driver" button, and scripts cannot fill that clipboard.
+  So the view's Copy as New Driver now has its own paste: after using it,
+  right-click any property and choose "Paste Joystick Driver: <name>" (it
+  sits above "Drive with Joystick"). It always uses the input you copied,
+  whatever is selected later.
+  If you prefer Blender's own Copy as New Driver: the Elements panel now
+  shows a "Driver Value" field for the selected input. Right-click that
+  field; Blender then copies the real value (the BlendJoy driver value),
+  not the list position.
+
+0.6.0: boxes, line styles, editing text in place
+  The Shape dropdown of an input element that shows a picture is now shown
+  greyed out instead of hidden.
+  Drawing items: Line, Arrow and Box (the Curve button is gone: any line
+  can still be bent with the white handle in its middle). Every drawing
+  item has a line colour, a thickness and a line style (solid, dashed,
+  dotted). A Box can be filled (fill colour and opacity), have rounded
+  corners (corner radius) or be an ellipse. A box without a fill is
+  selected by clicking its border, so it does not block what is under it.
+  Editing text: double-click a label or text block and type right in the
+  object. Enter makes a new line in a text block (Ctrl+Enter or a click
+  outside finishes; Esc cancels); in an input element's label Enter
+  finishes. Arrow keys, Home, End, Backspace, Delete and Ctrl+V work.
+  Size and alignment stay in the sidebar. The old Edit Label dialog is gone.
+
+0.6.1: elements follow the variable, not the device
+  An element in the view now shows the mapping's own variable (the value
+  in the list, after dead zone, curve, range, toggle, step, smoothing and
+  the rest of the pipeline), so a toggled button stays lit until it is
+  toggled off, and a held button whose variable did not move does not
+  light. The variable is turned back into a position for the colours and
+  pictures: 0 at rest, 1 at the Output Max end (a pressed button, a full
+  trigger), -1 at the Output Min end of a two-way axis. Positive-only axes
+  run 0..1, Negative-only axes 0..-1. Elements of a mapping in another bank
+  are dimmed but still show that mapping's last value.
+
+0.7.0: default colour set
+  The five colours of a button (Rest, Positive, Negative, Maximum,
+  Minimum, and which of them are switched on) now have a default set that
+  every new input element starts with: elements you add, and those made by
+  "Add Element per Mapping". Edit it in the controller view's sidebar
+  (View > "Default colours for new buttons") or in the add-on's
+  preferences. It is stored in your Blender preferences, so it applies to
+  every file. "This Tab" / "All Tabs" give the set to elements that already
+  exist (locked tabs are skipped), "Use Selected Element's Colours" turns
+  the colours of the selected button into the default set, and "Reset"
+  goes back to the factory set. Duplicating an element copies its own
+  colours, as before.
+
+0.7.0 (BlendJoy): merged
+  Everything developed as BlendJoyVisual is now part of BlendJoy itself,
+  which replaces it. First run copies the profiles, presets, pictures and
+  nicknames BlendJoyVisual saved.

@@ -10,6 +10,7 @@ pointing at it, so no Python scripting or auto-run is needed.
 Modules, lowest layer first:
     common      shared runtime state, constants, carrier helpers
     icons       custom list icons (PNG, and SVG via a converter)
+    visimages   pictures for the controller view (PNG, JPG, SVG)
     linuxinput  Wii Remote parts read directly through Linux evdev
     drivers     driver creation helpers
     profiles    controller profiles (JSON files)
@@ -23,6 +24,7 @@ Modules, lowest layer first:
     tick        the polling timer
     operators   operators
     ui          panels and lists
+    visual      the controller view (an editor type of its own)
 """
 
 import importlib
@@ -30,9 +32,9 @@ import sys
 
 # Blender keeps submodules cached when an extension is disabled and enabled
 # again, so reload them (lowest layer first) to pick up code changes.
-_SUBMODULES = ("common", "icons", "linuxinput", "drivers", "profiles", "nicknames", "devices",
+_SUBMODULES = ("common", "icons", "visimages", "linuxinput", "drivers", "profiles", "nicknames", "devices",
                "processing",
-               "banks", "keying", "migrations", "props", "tick",
+               "banks", "keying", "migrations", "props", "visual", "tick",
                "operators", "ui")
 for _name in _SUBMODULES:
     _mod = sys.modules.get("%s.%s" % (__name__, _name))
@@ -48,11 +50,15 @@ from .devices import _shutdown
 from .icons import register_icons, unregister_icons
 from .props import (
     JOYDRIVER_Action,
+    JOYDRIVER_Bank,
     JOYDRIVER_BankSwitch,
     JOYDRIVER_Mapping,
     JOYDRIVER_Nick,
     JOYDRIVER_Settings,
     JOYDRIVER_SubInput,
+    JOYDRIVER_VElem,
+    JOYDRIVER_VLayer,
+    JOYDRIVER_VTab,
 )
 from .tick import _draw_handles, _tick, _vp_draw_cb
 from .operators import (
@@ -71,12 +77,17 @@ from .operators import (
     JOYDRIVER_OT_key_driven,
     JOYDRIVER_OT_learn,
     JOYDRIVER_OT_mapping_add,
+    JOYDRIVER_OT_mapping_duplicate,
+    JOYDRIVER_OT_bank_duplicate,
     JOYDRIVER_OT_mapping_move,
     JOYDRIVER_OT_mapping_remove,
     JOYDRIVER_OT_profile_delete,
     JOYDRIVER_OT_profile_load,
     JOYDRIVER_OT_profile_open_folder,
     JOYDRIVER_OT_profile_save,
+    JOYDRIVER_OT_preset_save,
+    JOYDRIVER_OT_preset_load,
+    JOYDRIVER_OT_preset_delete,
     JOYDRIVER_OT_profile_set_auto,
     JOYDRIVER_OT_record_toggle,
     JOYDRIVER_OT_rescan,
@@ -89,6 +100,7 @@ from .ui import (
     JOYDRIVER_PT_profiles,
     JOYDRIVER_UL_mappings,
 )
+from .visual import _visual_classes, register_visual, unregister_visual
 
 
 # --------------------------------------------------------------------------
@@ -99,18 +111,27 @@ _classes = (
     JOYDRIVER_SubInput,
     JOYDRIVER_Mapping,
     JOYDRIVER_BankSwitch,
+    JOYDRIVER_Bank,
+    JOYDRIVER_VLayer,
+    JOYDRIVER_VElem,
+    JOYDRIVER_VTab,
     JOYDRIVER_Action,
     JOYDRIVER_Nick,
     JOYDRIVER_Settings,
     JOYDRIVER_OT_install_pygame,
     JOYDRIVER_OT_rescan,
     JOYDRIVER_OT_mapping_add,
+    JOYDRIVER_OT_mapping_duplicate,
+    JOYDRIVER_OT_bank_duplicate,
     JOYDRIVER_OT_mapping_remove,
     JOYDRIVER_OT_mapping_move,
     JOYDRIVER_OT_learn,
     JOYDRIVER_OT_copy_path,
     JOYDRIVER_OT_drive_property,
     JOYDRIVER_OT_profile_save,
+    JOYDRIVER_OT_preset_save,
+    JOYDRIVER_OT_preset_load,
+    JOYDRIVER_OT_preset_delete,
     JOYDRIVER_OT_profile_load,
     JOYDRIVER_OT_profile_delete,
     JOYDRIVER_OT_profile_set_auto,
@@ -131,7 +152,7 @@ _classes = (
     JOYDRIVER_PT_actions,
     JOYDRIVER_PT_profiles,
     JOYDRIVER_PT_monitor,
-)
+) + _visual_classes
 
 
 @bpy.app.handlers.persistent
@@ -178,6 +199,7 @@ def register():
         unregister_icons()
         raise
     bpy.types.Scene.joydriver = PointerProperty(type=JOYDRIVER_Settings)
+    register_visual()
     bpy.types.UI_MT_button_context_menu.append(_context_menu)
     if _on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_on_load)
@@ -202,6 +224,7 @@ def unregister():
                 _draw_handles.pop(), "WINDOW")
         except Exception:  # noqa: BLE001
             pass
+    unregister_visual()
     del bpy.types.Scene.joydriver
     for c in reversed(_classes):
         bpy.utils.unregister_class(c)

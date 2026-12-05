@@ -1,10 +1,10 @@
 schema_version = "1.0.0"
 
 id = "blendjoy"
-version = "0.1.0"
+version = "0.7.0"
 name = "BlendJoy"
-tagline = "Map joystick axes, buttons and hats to drivers"
-maintainer = "Your Name <you@example.com>"
+tagline = "Map controllers to drivers, with a visual controller view"
+maintainer = "Grean"
 type = "add-on"
 
 blender_version_min = "5.0.0"

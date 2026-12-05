@@ -9,7 +9,7 @@ import time
 import bpy
 
 from . import linuxinput
-from .common import _eff_source, _redraw_viewports, _rt
+from .common import _eff_source, _is_trigger, _redraw_viewports, _rt
 from .profiles import _joy_info
 
 
@@ -183,6 +183,24 @@ def _learn(m, key, second=False):
             m.device, m.index = found       # (device, button), 1-based
             m.learning = False
         return
+    if m.source == "BUTTON_PAIR":
+        # A button pair only takes buttons. Learn asks for the positive one
+        # and then the negative one; the button beside the negative field
+        # (second) and the one beside the positive field (pair_one) each
+        # learn just that one.
+        found = _detect_button(key)
+        if found is not None:
+            if second:
+                m.device2, m.index2 = found
+                m.learning2 = False
+            else:
+                m.device, m.index = found
+                m.learning = False
+                if key in _rt["pair_one"]:
+                    _rt["pair_one"].discard(key)
+                else:
+                    m.learning2 = True          # now the negative button
+        return
     snap = _snapshot()
     base = _rt["base"].get(key)
     if base is None:
@@ -281,9 +299,20 @@ def _combine(op, a, b, clamp=True):
 
 def _read(m):
     """Return (value, is_analog) for a mapping or None if unavailable."""
+    if m.source == "BUTTON_PAIR":
+        p = _read_raw("BUTTON", m.device, m.index)
+        n = _read_raw("BUTTON", m.device2, m.index2)
+        if p is None and n is None:
+            return None
+        # +1 for the positive button, -1 for the negative one, 0 for neither
+        # or both. A missing controller counts as "not pressed".
+        return (1.0 if (p or 0.0) > 0.5 else 0.0) - (
+            1.0 if (n or 0.0) > 0.5 else 0.0), True
     a = _read_raw(m.source, m.device, m.index)
     if a is None:
         return None
+    if _is_trigger(m):
+        return max(0.0, min(1.0, (a + 1.0) * 0.5)), True    # rest = 0
     if not getattr(m, "adv_input", False):
         return a, m.source != "BUTTON"
     b = _read_raw(m.src2, m.device2, m.index2)

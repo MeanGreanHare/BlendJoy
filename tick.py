@@ -10,12 +10,13 @@ from . import linuxinput
 from .devices import _init, _learn, _rescan, _shutdown
 from .icons import _icons_poll
 from .processing import _process, _sub_key, _wave_state
-from .banks import _learn_switch, _process_switches
+from .banks import _ensure_banks, _learn_switch, _process_switches
 from .keying import _learn_action, _process_actions, _record_tick
 from .migrations import (_migrate_index_base, _migrate_legacy_drivers,
                          _migrate_wave_gate, _stamp_new_scenes)
 from .nicknames import _apply_auto_name, _sync_nicks
 from .profiles import _auto_apply
+from .visual import _ensure_visual, _visual_tick
 
 
 _draw_handles = []
@@ -42,12 +43,17 @@ def _tick_impl():
         _migrate_legacy_drivers()
         _migrate_wave_gate()
         _migrate_index_base()           # after the wave-gate carry-over
+        _ensure_banks(bpy.data.scenes)
+        _ensure_visual(bpy.data.scenes)
     elif time.monotonic() - _rt["stamp_t"] > 2.0:
         _rt["stamp_t"] = time.monotonic()
         _stamp_new_scenes()
         _sync_nicks(bpy.data.scenes)    # also covers scenes enabled later
+        _ensure_banks(bpy.data.scenes)
+        _ensure_visual(bpy.data.scenes)
 
     scenes = [sc for sc in bpy.data.scenes if sc.joydriver.enabled]
+    _visual_tick(bool(scenes))          # pictures, bank following, redraws
     if not scenes:
         _rt["need_scan"] = True   # re-detect devices when re-enabled
         if _rt["ready"]:
