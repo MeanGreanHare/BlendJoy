@@ -6,7 +6,7 @@ import time
 import bpy
 
 from .common import _carrier, _guarded, _log_error, _redraw_ui, _redraw_viewports, _rt
-from . import linuxinput
+from . import linuxinput, midiinput
 from .devices import _init, _learn, _rescan, _shutdown
 from .icons import _icons_poll
 from .processing import _process, _sub_key, _wave_state
@@ -70,8 +70,11 @@ def _tick_impl():
     if pg is None:
         return 1.0
 
-    if linuxinput.devices_changed():
-        _rt["need_scan"] = True     # a Wii part was plugged in or removed
+    if midiinput.set_enabled(any(getattr(sc.joydriver, "use_midi", True)
+                                 for sc in scenes)):
+        _rt["need_scan"] = True     # MIDI switched on or off
+    if linuxinput.devices_changed() or midiinput.devices_changed():
+        _rt["need_scan"] = True     # a Wii part or MIDI port came or went
     if _rt["need_scan"]:
         _rescan()
         _sync_nicks(scenes)
@@ -81,7 +84,8 @@ def _tick_impl():
         if ev.type in (pg.JOYDEVICEADDED, pg.JOYDEVICEREMOVED):
             _rescan()
 
-    if linuxinput.poll_all():
+    gone = linuxinput.poll_all()
+    if midiinput.poll_all() or gone:
         _rt["need_scan"] = True
     _auto_apply(scenes)
 

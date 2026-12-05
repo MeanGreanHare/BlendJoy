@@ -133,7 +133,7 @@ _rt = {
     "wave": {},          # (scene, mapping) -> wave generator state
     "ramp": {},          # (scene, mapping) -> timed transition state
     "pair_one": set(),   # (scene, mapping) -> Learn only the pair's first button
-    "conflict": False,   # the separate BlendJoyVisual add-on is enabled too
+    "conflict": False,   # BlendJoy or BlendJoyVisual is enabled too
     "conflict_t": -10.0,
 }
 
@@ -351,13 +351,13 @@ def _default_range(source, degrees):
 
 
 # --------------------------------------------------------------------------
-# The separate BlendJoyVisual add-on
+# The other BlendJoy add-ons
 # --------------------------------------------------------------------------
 
 def _conflict():
-    """True when the separate BlendJoyVisual add-on (which this version
-    replaces) is enabled at the same time. Both use the same data and class
-    names, so only one should run. Checked at most every 3 seconds."""
+    """True when BlendJoy or BlendJoyVisual is enabled at the same time as
+    this add-on. They use the same data and class names, so only one
+    should run. Checked at most every 3 seconds."""
     now = time.monotonic()
     if now - _rt["conflict_t"] < 3.0:
         return _rt["conflict"]
@@ -367,7 +367,7 @@ def _conflict():
     except Exception:  # noqa: BLE001
         names = []
     mine = (__package__ or "").rsplit(".", 1)[-1]
-    _rt["conflict"] = any(n.rsplit(".", 1)[-1] == "blendjoyvisual"
+    _rt["conflict"] = any(n.rsplit(".", 1)[-1] in ("blendjoy", "blendjoyvisual")
                           for n in names if n.rsplit(".", 1)[-1] != mine)
     return _rt["conflict"]
 

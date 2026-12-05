@@ -90,16 +90,15 @@ _profile_items_cache = []
 _profile_dir_cache = []
 
 
-def _import_visual_profiles(d):
-    """Once: copy profiles, presets, pictures and nicknames saved by the
-    separate BlendJoyVisual add-on (which this version replaces) into this
-    add-on's folder. Nothing already here is overwritten."""
-    marker = os.path.join(d, ".imported_from_visual")
+def _import_profiles(d):
+    """Once: copy profiles, presets, pictures and nicknames saved by BlendJoy
+    into this add-on's folder. Nothing already here is overwritten."""
+    marker = os.path.join(d, ".imported_from_blendjoy")
     try:
         if os.path.exists(marker):
             return
         old = bpy.utils.extension_path_user(
-            (__package__ or "").rsplit(".", 1)[0] + ".blendjoyvisual",
+            (__package__ or "").rsplit(".", 1)[0] + ".blendjoy",
             path="profiles", create=False)
     except Exception:  # noqa: BLE001
         return
@@ -125,7 +124,7 @@ def _profile_dir():
     try:
         d = bpy.utils.extension_path_user(
             __package__, path="profiles", create=True)
-        _import_visual_profiles(d)
+        _import_profiles(d)
     except Exception:  # noqa: BLE001  (not installed as an extension)
         d = os.path.join(bpy.utils.user_resource("CONFIG"),
                          "blendjoy_profiles")

@@ -761,6 +761,10 @@ class JOYDRIVER_Settings(PropertyGroup):
                     "{dev} the device number, {kind} A (axis), B (button) or "
                     "Hx / Hy (hat), {n} the input number")
     idx_base: IntProperty(options={"HIDDEN"})   # 1 once numbers start at 1
+    use_midi: BoolProperty(
+        name="MIDI Devices", default=True,
+        description="Read MIDI input ports as devices. Turn off to leave "
+                    "them free for another program")
     enabled: BoolProperty(name="Enable", default=False,
                           description="Poll the joystick and update mappings")
     rate: IntProperty(name="Poll Rate (Hz)", default=60, min=10, max=240)

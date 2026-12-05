@@ -8,8 +8,9 @@ import time
 
 import bpy
 
-from . import linuxinput
-from .common import _eff_source, _is_trigger, _redraw_viewports, _rt
+from . import linuxinput, midiinput
+from .common import (_default_range, _eff_source, _is_trigger,
+                     _redraw_viewports, _rt)
 from .profiles import _joy_info
 
 
@@ -119,6 +120,11 @@ def _rescan():
         extra = linuxinput.scan()
     except Exception:  # noqa: BLE001
         extra = []
+    # MIDI input ports are devices too.
+    try:
+        extra = list(extra) + midiinput.scan()
+    except Exception:  # noqa: BLE001
+        pass
     if pg is not None and _rt["ready"]:
         for i in range(pg.joystick.get_count()):
             try:
@@ -141,6 +147,7 @@ def _rescan():
 
 def _shutdown():
     linuxinput.shutdown()
+    midiinput.shutdown()
     pg = _rt["pg"]
     if pg is not None and _rt["ready"]:
         try:
@@ -250,6 +257,16 @@ def _learn(m, key, second=False):
             found = pend["found"]
     if found is not None:
         dev, kind, idx = found
+        if kind == "AXIS":
+            # A MIDI control that only ever sent 0 and 127 is a button.
+            alt = getattr(_rt["joys"].get(dev), "button_for_axis", None)
+            if alt is not None:
+                try:
+                    b = alt(idx)
+                except Exception:  # noqa: BLE001
+                    b = None
+                if b is not None:
+                    kind, idx = "BUTTON", b
         idx += 1                      # numbers start at 1 for the user
         if second:
             m.device2 = dev
@@ -259,6 +276,23 @@ def _learn(m, key, second=False):
             m.device = dev
             m.source, m.index = kind, idx
             m.learning = False
+            if kind == "AXIS":
+                # MIDI faders and knobs rest at their minimum: treat them
+                # as triggers so they read 0..1 instead of -1..1.
+                jd = _rt["joys"].get(dev)
+                if hasattr(jd, "axis_unipolar"):
+                    try:
+                        uni = bool(jd.axis_unipolar(idx - 1))
+                        m.trigger = uni
+                        # ...and their output starts at 0, not -1, unless
+                        # the range was already changed by hand.
+                        deg = bool(getattr(m, "out_degrees", False))
+                        if uni and (m.out_min, m.out_max) == _default_range(
+                                "AXIS", deg):
+                            m.out_min, m.out_max = _default_range(
+                                "BUTTON", deg)
+                    except Exception:  # noqa: BLE001
+                        pass
         _rt["base"].pop(key, None)
         _rt["learn_pend"].pop(key, None)
 

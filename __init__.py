@@ -12,6 +12,7 @@ Modules, lowest layer first:
     icons       custom list icons (PNG, and SVG via a converter)
     visimages   pictures for the controller view (PNG, JPG, SVG)
     linuxinput  Wii Remote parts read directly through Linux evdev
+    midiinput   MIDI input ports presented as devices
     drivers     driver creation helpers
     profiles    controller profiles (JSON files)
     devices     pygame / SDL device handling and input learning
@@ -32,7 +33,7 @@ import sys
 
 # Blender keeps submodules cached when an extension is disabled and enabled
 # again, so reload them (lowest layer first) to pick up code changes.
-_SUBMODULES = ("common", "icons", "visimages", "linuxinput", "drivers", "profiles", "nicknames", "devices",
+_SUBMODULES = ("common", "icons", "visimages", "linuxinput", "midiinput", "drivers", "profiles", "nicknames", "devices",
                "processing",
                "banks", "keying", "migrations", "props", "visual", "tick",
                "operators", "ui")

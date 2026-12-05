@@ -7,7 +7,7 @@ import time
 
 from bpy.types import Panel, UIList
 
-from . import linuxinput
+from . import linuxinput, midiinput
 from .common import (_CARRIER_NAME, _bank_color, _bank_entry, _bank_name,
                      _conflict, _driver_path, _eff_source, _guarded,
                      _is_trigger,
@@ -313,7 +313,7 @@ def _draw_banks(layout, s):
 
 
 class JOYDRIVER_PT_main(Panel):
-    bl_label = "BlendJoy"
+    bl_label = "BlendJoyMIDI"
     bl_idname = "JOYDRIVER_PT_main"
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
@@ -346,9 +346,9 @@ class JOYDRIVER_PT_main(Panel):
         if _conflict():
             box = layout.box()
             box.alert = True
-            box.label(text="BlendJoyVisual is also enabled.",
+            box.label(text="BlendJoy or BlendJoyVisual is also enabled.",
                       icon="ERROR")
-            box.label(text="Disable it: this version replaces it.")
+            box.label(text="Disable it: they share the same data.")
 
         if _rt["err"]:
             box = layout.box()
@@ -392,6 +392,15 @@ class JOYDRIVER_PT_main(Panel):
                 body.label(text="No read access: " + ", ".join(linuxinput.denied()),
                            icon="ERROR")
                 body.label(text="Add your user to the 'input' group (see the guide)")
+            if midiinput.denied():
+                body.label(text="No read access to MIDI: "
+                           + ", ".join(midiinput.denied()), icon="ERROR")
+                body.label(text="Add your user to the 'audio' group (see the guide)")
+            if midiinput.busy():
+                body.label(text="In use by another program: "
+                           + ", ".join(midiinput.busy()), icon="INFO")
+            if s.use_midi and midiinput.error():
+                body.label(text=midiinput.error(), icon="ERROR")
             for i, j in _rt["joys"].items():
                 try:
                     split = body.split(factor=0.62, align=True)
@@ -404,8 +413,9 @@ class JOYDRIVER_PT_main(Panel):
                                    placeholder="Alias")
                 except Exception:  # noqa: BLE001
                     pass
+            body.use_property_split = True
+            body.prop(s, "use_midi")
             if _rt["joys"]:
-                body.use_property_split = True
                 body.prop(s, "name_format")
 
         col = layout.column()
@@ -739,8 +749,14 @@ class JOYDRIVER_PT_monitor(Panel):
                     layout.label(text="Device %d  (%s)" % (i, _nick_for(s, i)))
                     flow = layout.grid_flow(row_major=True, columns=2,
                                             even_columns=True, align=True)
-                    for a in range(j.get_numaxes()):
-                        flow.label(text="A%d  %+.2f" % (a + 1, j.get_axis(a)))
+                    if hasattr(j, "monitor_axes"):
+                        for a in j.monitor_axes():
+                            flow.label(text="%s  %+.2f" % (
+                                j.axis_name(a), j.get_axis(a)))
+                    else:
+                        for a in range(j.get_numaxes()):
+                            flow.label(text="A%d  %+.2f" % (a + 1,
+                                                            j.get_axis(a)))
                     pressed = []
                     for b in range(j.get_numbuttons()):
                         if j.get_button(b):

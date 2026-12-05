@@ -15,6 +15,7 @@ from bpy.props import (
 )
 from bpy.types import Operator
 
+from . import midiinput
 from .common import _carrier, _clear_learning, _driver_path, _rt, _redraw_ui
 from .devices import (
     _init,
@@ -93,6 +94,7 @@ class JOYDRIVER_OT_rescan(Operator):
             self.report({"ERROR"}, _rt["err"] or "pygame unavailable")
             return {"CANCELLED"}
         _rt["idle_since"] = None    # keep SDL alive a while after a manual scan
+        midiinput.request_refresh()
         _rescan()
         self.report({"INFO"}, "%d device(s) found" % len(_rt["joys"]))
         return {"FINISHED"}

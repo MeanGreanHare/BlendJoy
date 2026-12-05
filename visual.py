@@ -1234,7 +1234,7 @@ def _draw_view():
 class JOYDRIVER_VisualTree(NodeTree):
     """The controller view of BlendJoy"""
     bl_idname = TREE_ID
-    bl_label = "BlendJoy"
+    bl_label = "BlendJoyMIDI"
     bl_icon = "MONKEY"
 
 
@@ -1942,7 +1942,7 @@ def _buttons(layout, kind):
 class _ViewPanel:
     bl_space_type = "NODE_EDITOR"
     bl_region_type = "UI"
-    bl_category = "BlendJoy"
+    bl_category = "BlendJoyMIDI"
 
     @classmethod
     def poll(cls, context):
