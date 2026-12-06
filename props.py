@@ -547,6 +547,21 @@ class JOYDRIVER_ConfigItem(PropertyGroup):
     has been given a configuration."""
     name: StringProperty()
     is_scene: BoolProperty(default=False)
+    linked: BoolProperty(default=False)
+
+
+class JOYDRIVER_LinkedState(PropertyGroup):
+    """What changes while a linked collection's configuration runs. The
+    linked data cannot take it, so the scene keeps it."""
+    name: StringProperty()
+    active_bank: IntProperty(default=0, min=0, max=128)
+    vis_active_tab: IntProperty(default=0)
+    vis_active_elem: IntProperty(default=-1)
+    carrier: PointerProperty(type=getattr(bpy.types, "Text", None))
+    drivers_muted: BoolProperty(
+        name="Drivers Muted", default=False,
+        description="Hold this configuration's outputs (its drivers live "
+                    "in the linked file and cannot be muted)")
 
 
 class JOYDRIVER_Action(PropertyGroup):
@@ -640,7 +655,7 @@ def _cfg_items(self, context):
               "SCENE_DATA", 0)]
     try:
         for k, coll in enumerate(_configured_collections(context.scene)):
-            items.append(("C:" + coll.name, coll.name,
+            items.append(("C:" + coll.name_full, coll.name_full,
                           "The configuration of this collection",
                           "OUTLINER_COLLECTION", k + 1))
     except Exception:  # noqa: BLE001
@@ -1140,6 +1155,7 @@ class JOYDRIVER_Settings(PropertyGroup):
         description="Where this collection's drivers read their values; "
                     "it travels with the collection")
     config_items: CollectionProperty(type=JOYDRIVER_ConfigItem)
+    linked_state: CollectionProperty(type=JOYDRIVER_LinkedState)
     config_index: IntProperty(default=0, min=0, options={"HIDDEN"},
                               update=_config_index_update)
     restrict_to_collection: BoolProperty(

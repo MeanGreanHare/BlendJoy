@@ -10,7 +10,7 @@ from bpy.types import Panel, UIList
 
 from . import linuxinput, midiinput
 from .common import (_CARRIER_NAME, _bank_color, _bank_entry, _bank_name,
-                     _cfg, _configured_collections, _draw_all_row, _scope, _shown_bank, _src,
+                     _abank, _cfg, _coll_by_key, _configured_collections, _linked_state, _rt, _draw_all_row, _scope, _shown_bank, _src,
                      _conflict, _driver_path, _eff_source, _guarded,
                      _is_trigger, _rest_mode,
                      _matches_filter, _mode_of, _out, _rt)
@@ -54,7 +54,7 @@ class JOYDRIVER_UL_banks(UIList):
         sw.prop(item, "color", text="")
         row.prop(item, "name", text="", emboss=False,
                  placeholder=_bank_name(data, b))
-        on = b == data.active_bank
+        on = b == _abank(data)
         sw = next((x for x in data.bank_switches
                    if x.mode in {"SELECT", "MOMENTARY"} and x.target == b),
                   None)
@@ -93,9 +93,13 @@ class JOYDRIVER_UL_configs(UIList):
             cfg = data
             row.label(text="Scene", icon="SCENE_DATA")
         else:
-            coll = bpy.data.collections.get(item.name)
+            coll = _coll_by_key(item.name)
             cfg = coll.joydriver if coll is not None else None
-            row.label(text=item.name, icon="OUTLINER_COLLECTION")
+            if item.linked:
+                cfg = next((st for st in data.linked_state
+                            if st.name == item.name), None)
+            row.label(text=item.name, icon="LIBRARY_DATA_DIRECT"
+                      if item.linked else "OUTLINER_COLLECTION")
         if cfg is not None:
             row.prop(cfg, "drivers_muted", text="", emboss=False,
                      icon="MUTE_IPO_ON" if cfg.drivers_muted
@@ -128,8 +132,8 @@ class JOYDRIVER_UL_mappings(UIList):
                   active_propname, index):
         row = layout.row(align=True)
         sj = data
-        row.active = (item.bank == 0 or not sj.active_bank
-                      or item.bank == sj.active_bank)
+        row.active = (item.bank == 0 or not _abank(sj)
+                      or item.bank == _abank(sj))
         iid = _icon_id(item.icon_path)
         if iid:
             row.prop(item, "name", text="", emboss=False, icon_value=iid)
@@ -364,10 +368,11 @@ def _draw_banks(layout, s, ss=None, sc=None):
         header, body = layout.panel("joydriver_banks", default_closed=True)
     else:                                       # very old Blender
         header, body = layout.row(), layout.box()
-    e = _bank_entry(s, s.active_bank) if s.active_bank > 0 else None
-    bname = ("All banks" if s.active_bank <= 0 else
+    ab = _abank(s)
+    e = _bank_entry(s, ab) if ab > 0 else None
+    bname = ("All banks" if ab <= 0 else
              (e.name.strip() if e is not None and e.name.strip()
-              else "Bank %d" % s.active_bank))
+              else "Bank %d" % ab))
     header.label(text="Configurations and Banks  (%s: %s)" % (owner, bname),
                  icon="MOD_ARRAY")
     if body is None:
@@ -388,6 +393,12 @@ def _draw_banks(layout, s, ss=None, sc=None):
             col.operator("joydriver.config_add", text="", icon="ADD")
             col.operator("joydriver.config_remove", text="", icon="REMOVE")
             col.operator("joydriver.config_copy", text="", icon="DUPLICATE")
+            r2 = b2.row(align=True)
+            r2.operator("joydriver.config_copy", icon="DUPLICATE")
+            r2.operator("joydriver.config_inspect", text="Inspect",
+                        icon="VIEWZOOM")
+            if ss.config_source:
+                b2.operator("joydriver.config_adopt", icon="DRIVER")
             b2.prop(ss, "sync_outliner")
             if ss.config_source:
                 b2.prop(s, "restrict_to_collection")
@@ -479,7 +490,7 @@ class JOYDRIVER_PT_main(Panel):
         sc = context.scene
         ss = sc.joydriver               # devices, rate: shared by everything
         src = _src(sc)
-        s = src.joydriver               # the configuration being edited
+        s = src.raw                     # the configuration being edited
 
         if _conflict():
             box = layout.box()
@@ -514,6 +525,17 @@ class JOYDRIVER_PT_main(Panel):
                            "'%s'" % ss.config_source, icon="OUTLINER_COLLECTION")
             if s is ss or s.as_pointer() == ss.as_pointer():
                 box.label(text="That collection no longer has one", icon="ERROR")
+            elif _src(sc).linked:
+                box.label(text="Linked: read-only. Its bank and mute are "
+                               "kept in this file.", icon="LIBRARY_DATA_DIRECT")
+                box.label(text="%d mapping(s), %d bank(s), %d view element(s)"
+                          % (len(s.mappings), s.bank_count,
+                             len(s.vis_elems)))
+                err = _rt["linked_err"].get(_src(sc).name)
+                if err:
+                    box.label(text="Cannot write its values: use a library "
+                                   "override or append it", icon="ERROR")
+                    box.label(text=err[:60])
 
         # Devices: a collapsible section, one line per controller with its
         # alias field beside the technical name.
@@ -579,7 +601,10 @@ class JOYDRIVER_PT_main(Panel):
         col.prop(ss, "force_update")
 
 
-        _draw_banks(layout, s, ss, sc)
+        try:
+            _draw_banks(layout, s, ss, sc)
+        except Exception as ex:  # noqa: BLE001
+            layout.label(text="Banks could not be drawn: %s" % ex, icon="ERROR")
 
         # Mapping list
         if s.mappings:
@@ -693,10 +718,13 @@ class JOYDRIVER_PT_actions(Panel):
         s = _cfg(context.scene)
 
         layout.operator("joydriver.key_driven", icon="KEY_HLT")
-        layout.prop(s, "drivers_muted", toggle=True,
+        mdata = s
+        if _src(context.scene).linked:
+            mdata = _linked_state(context.scene, _src(context.scene).coll) or s
+        layout.prop(mdata, "drivers_muted", toggle=True,
                     text="Drivers Muted: keyframes play"
-                    if s.drivers_muted else "Mute Drivers (to play keyframes)",
-                    icon="MUTE_IPO_ON" if s.drivers_muted
+                    if mdata.drivers_muted else "Mute Drivers (to play keyframes)",
+                    icon="MUTE_IPO_ON" if mdata.drivers_muted
                     else "MUTE_IPO_OFF")
         row = layout.row(align=True)
         op = row.operator("joydriver.action_add", text="Key Button",

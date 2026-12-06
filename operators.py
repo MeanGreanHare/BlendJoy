@@ -16,7 +16,7 @@ from bpy.props import (
 from bpy.types import Operator
 
 from . import midiinput
-from .common import (_carrier, _cfg, _drive_allowed, _scope_key, _src_for_collection, _src_of, _clear_learning, _driver_path, _rt,
+from .common import (_carrier, _cfg, _coll_by_key, _drive_allowed, _scope_key, _src_for_collection, _src_of, _clear_learning, _driver_path, _rt,
                      _redraw_ui, _shown_bank, _src, _sync_config_list,
                      _toggle_bank_mute)
 from .devices import (
@@ -27,7 +27,8 @@ from .devices import (
     _rescan,
 )
 from .banks import _duplicate_bank, _set_bank
-from .keying import _key_driven, _rec_stop, _rec_toggle
+from .keying import (_adopt_drivers, _key_driven, _rec_stop, _rec_toggle,
+                     _retarget_drivers)
 from .profiles import (
     _ACTION_FIELDS,
     _AUTO_FILE,
@@ -233,11 +234,14 @@ class JOYDRIVER_OT_config_remove(Operator):
 
     @classmethod
     def poll(cls, context):
-        return bool(context.scene.joydriver.config_source)
+        sj = context.scene.joydriver
+        coll = _coll_by_key(sj.config_source)
+        return bool(sj.config_source) and (coll is None or
+                                           getattr(coll, "library", None) is None)
 
     def execute(self, context):
         sj = context.scene.joydriver
-        coll = bpy.data.collections.get(sj.config_source)
+        coll = _coll_by_key(sj.config_source)
         if coll is not None:
             coll.joydriver.configured = False
         sj.config_source = ""
@@ -279,6 +283,13 @@ class JOYDRIVER_OT_config_copy(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     target: EnumProperty(name="Copy To", items=_copy_target_items)
+    move_drivers: BoolProperty(
+        name="Move Its Drivers", default=True,
+        description="When copying onto a collection: make the BlendJoy "
+                    "drivers inside that collection (its objects, shape "
+                    "keys, materials) read the copy instead of the "
+                    "configuration they read now, so the collection works "
+                    "on its own when it is linked or appended elsewhere")
     with_view: BoolProperty(
         name="Controller View", default=True,
         description="Also copy the controller view (tabs, pictures, "
@@ -299,7 +310,7 @@ class JOYDRIVER_OT_config_copy(Operator):
             dst_src = _src_of(sc)
             coll = None
         else:
-            coll = bpy.data.collections.get(self.target[2:])
+            coll = _coll_by_key(self.target[2:])
             if coll is None:
                 self.report({"WARNING"}, "No such collection")
                 return {"CANCELLED"}
@@ -308,14 +319,101 @@ class JOYDRIVER_OT_config_copy(Operator):
             self.report({"WARNING"}, "Pick a different target")
             return {"CANCELLED"}
         n = _copy_config(src, dst_src.joydriver, self.with_view)
+        moved = 0
         if coll is not None:
             coll.joydriver.configured = True
-            _carrier(dst_src)
+            new_car = _carrier(dst_src)
+            if self.move_drivers and not _src(sc).linked:
+                moved = _retarget_drivers(
+                    coll, _carrier(_src(sc)), new_car,
+                    {m.name for m in src.mappings})
         _sync_config_list(sc)
         _rt["force_dirty"] = True
-        self.report({"INFO"}, "Copied %d mapping(s) to %s" % (
-            n, "the scene" if coll is None else "'%s'" % coll.name))
+        self.report({"INFO"}, "Copied %d mapping(s) to %s%s" % (
+            n, "the scene" if coll is None else "'%s'" % coll.name,
+            "; %d driver(s) now read it" % moved if moved else ""))
         return {"FINISHED"}
+
+
+class JOYDRIVER_OT_config_adopt(Operator):
+    bl_idname = "joydriver.config_adopt"
+    bl_label = "Adopt Drivers"
+    bl_description = ("Make the BlendJoy drivers inside the selected "
+                      "collection (objects, shape keys, materials...) read "
+                      "this collection's configuration, for every mapping "
+                      "it has, wherever they read from now")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        src = _src(context.scene)
+        return src.coll is not None and not src.linked
+
+    def execute(self, context):
+        sc = _src(context.scene)
+        n = _adopt_drivers(sc.coll, _carrier(sc),
+                           {m.name for m in sc.joydriver.mappings})
+        _sync_config_list(context.scene)
+        _rt["force_dirty"] = True
+        self.report({"INFO"}, "%d driver(s) now read '%s'" % (n, sc.coll.name))
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_config_inspect(Operator):
+    bl_idname = "joydriver.config_inspect"
+    bl_label = "Inspect Configurations"
+    bl_description = ("List what BlendJoy finds in each collection that has "
+                      "a configuration: where it comes from and how much "
+                      "data is in it (also printed to the system console)")
+
+    def invoke(self, context, event):
+        self._lines = _inspect_lines(context)
+        for ln in self._lines:
+            print("BlendJoy:", ln)
+        return context.window_manager.invoke_props_dialog(self, width=520)
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
+        for ln in getattr(self, "_lines", []):
+            col.label(text=ln)
+
+    def execute(self, context):
+        return {"FINISHED"}
+
+
+def _inspect_lines(context):
+    lines = []
+    for coll in bpy.data.collections:
+        try:
+            cfg = coll.joydriver
+            raw = coll.get("joydriver")
+            if not cfg.configured and raw is None:
+                continue
+            lib = getattr(getattr(coll, "library", None), "filepath", "")
+            rk = list(raw.keys()) if raw is not None else []
+            rm = len(raw["mappings"]) if raw is not None and "mappings" in raw else 0
+            lines.append("%s%s: configured=%s, mappings=%d (stored %d), "
+                         "banks=%d, view elements=%d" % (
+                             coll.name_full, "  [linked]" if lib else "",
+                             cfg.configured, len(cfg.mappings), rm,
+                             cfg.bank_count, len(cfg.vis_elems)))
+            try:
+                from .common import _bj_texts_in
+                for tx, kinds in _bj_texts_in(coll).items():
+                    lines.append("    drivers read '%s': %s" % (
+                        tx.name_full, ", ".join(
+                            "%s x%d" % kv for kv in sorted(kinds.items()))))
+                car = cfg.carrier
+                lines.append("    its own text: %s" % (
+                    car.name_full if car is not None else "none"))
+            except Exception as ex:  # noqa: BLE001
+                lines.append("    (drivers not listed: %s)" % ex)
+        except Exception as ex:  # noqa: BLE001
+            lines.append("%s: %s" % (coll.name_full, ex))
+    sj = context.scene.joydriver
+    lines.append("Scene: %d mapping(s), selected configuration: '%s'" % (
+        len(sj.mappings), sj.config_source or "Scene"))
+    return lines
 
 
 class JOYDRIVER_OT_mapping_add(Operator):
@@ -504,6 +602,12 @@ class JOYDRIVER_OT_drive_property(Operator):
                         "collection" % (idb.name, sc.coll.name))
             return {"CANCELLED"}
         named = s.mappings.get(self.mapping) if self.mapping else None
+        if sc.linked and named is None:
+            if not s.mappings:
+                self.report({"ERROR"}, "The linked configuration has no "
+                            "mappings to drive with")
+                return {"CANCELLED"}
+            named = s.mappings[min(s.active_index, len(s.mappings) - 1)]
         if named is not None:                   # pasted from the view
             m = named
         elif self.use_new or not s.mappings:
@@ -516,7 +620,7 @@ class JOYDRIVER_OT_drive_property(Operator):
             self.report({"ERROR"}, "Could not add driver: %s" % e)
             return {"CANCELLED"}
         context.scene.joydriver.enabled = True
-        if self.use_new:
+        if self.use_new and not sc.linked:
             m.learning = True
             _clear_learning(s)
             m.learning = True
@@ -524,7 +628,8 @@ class JOYDRIVER_OT_drive_property(Operator):
                  else "%d channel%s" % (n, "" if n == 1 else "s"))
         self.report({"INFO"}, "Driver added (%s) <- '%s'%s" % (
             where, m.name,
-            " - move a control to assign it" if self.use_new else ""))
+            " - move a control to assign it"
+            if self.use_new and not sc.linked else ""))
         return {"FINISHED"}
 
 
@@ -989,10 +1094,18 @@ def _context_menu(self, context):
         return
     layout = self.layout
     layout.separator()
+    s = _cfg(context.scene)
+    if _src(context.scene).linked:      # linked: its mappings only, no new
+        for m_ in list(s.mappings)[:16]:
+            op = layout.operator(JOYDRIVER_OT_drive_property.bl_idname,
+                                 text="Drive with Joystick: %s" % m_.name,
+                                 icon="DRIVER")
+            op.use_new = False
+            op.mapping = m_.name
+        return
     op = layout.operator(JOYDRIVER_OT_drive_property.bl_idname,
                          text="Drive with New Joystick Input", icon="DRIVER")
     op.use_new = True
-    s = _cfg(context.scene)
     copied = _rt.get("copied_driver", "")
     if copied and s.mappings.get(copied) is not None:
         op = layout.operator(JOYDRIVER_OT_drive_property.bl_idname,

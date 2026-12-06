@@ -53,6 +53,60 @@ def _find_driven(carrier):
     return found
 
 
+def _retarget_drivers(coll, old, new, names):
+    """Point the BlendJoy drivers that live in collection `coll` (its
+    objects, their data, shape keys and materials) at carrier `new` instead
+    of `old`, for the mappings called `names`. Returns how many drivers."""
+    from .common import _in_collection
+    n = 0
+    for idb, fc in _find_driven(old):
+        try:
+            if not _in_collection(coll, idb):
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        hit = False
+        for var in fc.driver.variables:
+            for t in var.targets:
+                if t.id is not None and t.id == old and \
+                        _path_name(getattr(t, "data_path", "")) in names:
+                    t.id = new
+                    hit = True
+        n += hit
+    return n
+
+
+def _adopt_drivers(coll, new, names):
+    """Point every BlendJoy driver inside collection `coll` that reads some
+    other BlendJoy carrier, for a mapping in `names`, at carrier `new`.
+    Returns how many drivers changed."""
+    from .common import _CARRIER_NAME, _in_collection
+    n = 0
+    for idb in _iter_ids():
+        ad = _anim_data(idb)
+        if ad is None or not len(ad.drivers):
+            continue
+        try:
+            if not _in_collection(coll, idb):
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        for fc in ad.drivers:
+            hit = False
+            for var in fc.driver.variables:
+                for t in var.targets:
+                    tx = t.id
+                    if (tx is not None and tx != new
+                            and tx.rna_type.identifier == "Text"
+                            and tx.name.startswith(_CARRIER_NAME)
+                            and _path_name(getattr(t, "data_path", ""))
+                            in names):
+                        t.id = new
+                        hit = True
+            n += hit
+    return n
+
+
 _PATH_ATTR = re.compile(r'^(.*?)\.?([A-Za-z_]\w*)$')
 _PATH_ITEM = re.compile(r'^(.*?)\[("(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'|\d+)\]$')
 

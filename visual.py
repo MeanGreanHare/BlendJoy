@@ -31,7 +31,7 @@ from bpy.types import (AddonPreferences, Menu, NodeTree, Operator, Panel,
 from gpu_extras.batch import batch_for_shader
 
 from .banks import _set_bank
-from .common import (_CARRIER_NAME, _all_owners, _bank_color, _bank_locked,
+from .common import (_CARRIER_NAME, _LinkedView, _all_owners, _bank_color, _bank_locked,
                      _cfg, _scope, _src, _bank_entry, _bank_label,
                      _draw_all_row,
                      _bank_muted, _bank_name,
@@ -273,6 +273,8 @@ def _elem_locked(s, e):
 
 
 def _tab_locked(s):
+    if isinstance(s, _LinkedView):
+        return True                     # linked data cannot be edited
     t = _active_tab(s)
     return t is not None and bool(t.lock)
 
@@ -3278,7 +3280,7 @@ def _visual_tick(live):
     now = time.monotonic()
     if _vis["ready"] or now - _v["t_img"] > 2.0:
         _v["t_img"] = now
-        owners = _all_owners()
+        owners = _all_owners(True)
         paths = [layer.image for sc in owners
                  for e in sc.joydriver.vis_elems for layer in e.layers
                  if layer.image]

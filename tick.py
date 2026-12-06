@@ -5,7 +5,7 @@ import time
 
 import bpy
 
-from .common import (_all_owners, _carrier, _dev, _guarded, _log_error,
+from .common import (_all_owners, _carrier, _config_muted, _dev, _mirror_texts, _guarded, _log_error,
                      _redraw_ui, _redraw_viewports, _rt, _sources,
                      _follow_outliner, _sync_config_list)
 from . import linuxinput, midiinput
@@ -106,25 +106,38 @@ def _tick_impl():
     for sc in srcs:
         sj = sc.joydriver
         carrier = _carrier(sc)
-        _migrate_step_limit(sj)
-        _migrate_limits(sj)
-        _migrate_bank_mutes(sj)
-        _migrate_elem_banks(sj)
-        _migrate_curves(sj)
+        linked = sc.linked              # read-only: nothing is stored in it
+        if not linked:
+            _migrate_step_limit(sj)
+            _migrate_limits(sj)
+            _migrate_bank_mutes(sj)
+            _migrate_elem_banks(sj)
+            _migrate_curves(sj)
         min_change = _dev(sc).min_change
         for i, sw in enumerate(sj.bank_switches):
             if sw.learning:
                 skey = ("sw:" + sc.name, str(i))
                 learning_keys.add(skey)
                 _learn_switch(sw, skey, sc.name, i)
-        _process_switches(sc)
+        try:
+            _process_switches(sc)
+        except Exception:  # noqa: BLE001
+            if not linked:
+                raise
         for i, a in enumerate(sj.actions):
             if a.learning:
                 akey = ("act:" + sc.name, str(i))
                 learning_keys.add(akey)
                 _learn_action(a, akey, sc.name, i)
-        _process_actions(sc)
-        _record_tick(sc)
+        try:
+            _process_actions(sc)
+            _record_tick(sc)
+        except Exception:  # noqa: BLE001
+            if not linked:
+                raise
+        mirrors = []
+        if linked and not (sj.drivers_muted or _config_muted(sc)):
+            mirrors = _mirror_texts(sc)     # what the linked drivers read
         for m in sj.mappings:
             key = (sc.name, m.name)
             if m.learning or m.learning2:
@@ -154,11 +167,35 @@ def _tick_impl():
                             key = (sc.name, m.name)
                 if waiting:
                     continue
-            if m.name not in carrier:
-                carrier[m.name] = _rt["out"].get(key, m.value)
+            try:
+                if m.name not in carrier:
+                    carrier[m.name] = _rt["out"].get(key, m.value)
+            except Exception as ex:  # noqa: BLE001
+                if not linked:
+                    raise
+                _rt["linked_err"][sc.name] = repr(ex)   # carrier not writable
+                break
             if m.bank and sj.active_bank and m.bank != sj.active_bank:
                 continue          # inactive bank: hold the last value
-            if _process(m, key, min_change, carrier):
+            try:
+                changed = _process(m, key, min_change, carrier)
+            except Exception as ex:  # noqa: BLE001
+                if not linked:
+                    raise
+                _rt["linked_err"][sc.name] = repr(ex)
+                break
+            for mt in list(mirrors):
+                if not (changed or m.name not in mt):
+                    continue
+                try:
+                    mt[m.name] = carrier[m.name]
+                    if mt not in dirty_carriers:
+                        dirty_carriers.append(mt)
+                    dirty = True
+                except Exception as ex:  # noqa: BLE001
+                    _rt["linked_err"][sc.name] = repr(ex)
+                    mirrors.remove(mt)
+            if changed:
                 dirty = True
                 if carrier not in dirty_carriers:
                     dirty_carriers.append(carrier)
@@ -177,7 +214,10 @@ def _tick_impl():
         if method != "REDRAW_ONLY":
             # Tag only the tiny carrier datablock so dependent drivers re-run.
             for car in dirty_carriers or [_carrier()]:
-                car.update_tag()
+                try:
+                    car.update_tag()
+                except Exception:  # noqa: BLE001
+                    pass
             if any(sc.joydriver.force_update for sc in scenes):
                 for sc in scenes:
                     sc.update_tag()

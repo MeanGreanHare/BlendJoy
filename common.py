@@ -125,6 +125,8 @@ _rt = {
     "need_scan": True,   # force a rescan on the next tick
     "auto_msg": "",      # last auto-load message for the UI
     "out": {},           # (scope, mapping) -> current output value
+    "mirrors": {},       # linked configuration -> (time, Texts its drivers read)
+    "linked_err": {},    # linked configuration -> why its carrier could not be written
     "ol_last": {},       # scene -> (active object, active collection) last seen
     "cfgs": {},          # scope -> its settings (scene or collection config)
     "migrated": False,   # legacy Scene-target drivers already converted
@@ -200,6 +202,51 @@ def _global_carrier():
     return t
 
 
+_LINKED_OWN = ("active_bank", "drivers_muted", "vis_active_tab",
+               "vis_active_elem")
+
+
+class _LinkedView:
+    """The settings of a linked collection, with the few values that change
+    at run time (active bank, mute) taken from the scene's record of it.
+    Everything else is read from the linked data; writes to it are dropped."""
+
+    def __init__(self, cfg, state):
+        object.__setattr__(self, "_cfg", cfg)
+        object.__setattr__(self, "_state", state)
+
+    def __getattr__(self, k):
+        st = object.__getattribute__(self, "_state")
+        if st is not None and k in _LINKED_OWN:
+            return getattr(st, k)
+        return getattr(object.__getattribute__(self, "_cfg"), k)
+
+    def __setattr__(self, k, v):
+        st = object.__getattribute__(self, "_state")
+        if k in _LINKED_OWN:
+            if st is not None:
+                setattr(st, k, v)
+            return
+        try:
+            setattr(object.__getattribute__(self, "_cfg"), k, v)
+        except Exception:  # noqa: BLE001
+            pass                        # read-only linked data
+
+
+def _linked_state(scene, coll):
+    """The scene's record of a linked collection's configuration (or None
+    before the timer has made it)."""
+    if coll is None or _is_writable(coll):
+        return None
+    try:
+        for st in scene.joydriver.linked_state:
+            if st.name == coll.name_full:
+                return st
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 class _Src:
     """One configuration at work: the scene's, or a collection's own. It
     stands in for the Scene wherever the engine takes one: `name` is the
@@ -208,13 +255,23 @@ class _Src:
 
     def __init__(self, scene, cfg, name, coll=None):
         self.scene = scene
-        self.joydriver = cfg
+        self.raw = cfg                  # the real settings (for the UI)
         self.name = name
         self.coll = coll
+        self.linked = coll is not None and not _is_writable(coll)
+        # A linked collection cannot take values, so what changes while it
+        # runs (active bank, mute) is kept on the scene instead.
+        self.joydriver = _LinkedView(cfg, _linked_state(scene, coll)) \
+            if self.linked else cfg
 
     @property
     def carrier(self):
-        return None if self.coll is None else self.joydriver.carrier
+        if self.coll is None:
+            return None
+        if self.linked:
+            st = _linked_state(self.scene, self.coll)
+            return st.carrier if st is not None else None
+        return self.joydriver.carrier
 
     @property
     def device(self):
@@ -222,13 +279,24 @@ class _Src:
         return self.scene.joydriver
 
     def __getattr__(self, k):
-        if k in ("scene", "joydriver", "name", "coll"):
+        if k in ("scene", "joydriver", "name", "coll", "raw", "linked"):
             raise AttributeError(k)
         return getattr(self.scene, k)
 
 
 def _scope_key(coll):
-    return "C:" + coll.name
+    return "C:" + coll.name_full        # = name for local collections
+
+
+def _coll_by_key(key):
+    """The collection a configuration key names ("Name" or, for a linked
+    one, "Name [file.blend]")."""
+    if not key:
+        return None
+    for coll in bpy.data.collections:
+        if coll.name_full == key:
+            return coll
+    return None
 
 
 def _is_writable(idb):
@@ -239,8 +307,24 @@ def _carrier(sc=None):
     """The Text datablock the drivers of a configuration read: one shared by
     the scenes, or one of a collection's own (so it travels with the
     collection)."""
+    if isinstance(sc, _Src) and sc.coll is not None and sc.linked:
+        # Its own Text is in the linked file and cannot take values, so a
+        # local one carries them (what local drivers read).
+        st = _linked_state(sc.scene, sc.coll)
+        if st is None:
+            return _global_carrier()
+        if st.carrier is None:
+            try:
+                t = bpy.data.texts.new(_CARRIER_NAME + " " + sc.coll.name_full)
+                t.use_fake_user = True
+                st.carrier = t
+            except Exception:  # noqa: BLE001
+                return _global_carrier()
+        return st.carrier
     if isinstance(sc, _Src) and sc.coll is not None:
         t = sc.joydriver.carrier
+        if t is None and sc.linked:
+            return _global_carrier()        # nothing to drive: none was made
         if t is None:
             try:
                 t = bpy.data.texts.new(_CARRIER_NAME + " " + sc.coll.name)
@@ -255,7 +339,7 @@ def _carrier(sc=None):
 def _scope(idb):
     """The key the values of a Scene's or Collection's configuration are
     stored under."""
-    return "C:" + idb.name if idb.rna_type.identifier == "Collection" \
+    return "C:" + idb.name_full if idb.rna_type.identifier == "Collection" \
         else idb.name
 
 
@@ -278,15 +362,16 @@ def _src(scene):
     collection's."""
     name = getattr(scene.joydriver, "config_source", "")
     if name:
-        coll = bpy.data.collections.get(name)
+        coll = _coll_by_key(name)
         if coll is not None and coll.joydriver.configured:
             return _src_for_collection(scene, coll)
     return _Src(scene, scene.joydriver, getattr(scene, "name", ""))
 
 
 def _cfg(scene):
-    """The settings of the configuration shown for `scene`."""
-    return _src(scene).joydriver
+    """The settings of the configuration shown for `scene` (the real ones,
+    which the panels draw)."""
+    return _src(scene).raw
 
 
 def _src_of(idb):
@@ -294,20 +379,57 @@ def _src_of(idb):
     or a Collection)."""
     if idb.rna_type.identifier == "Collection":
         scene = next((sc for sc in bpy.data.scenes
-                      if any(c.name == idb.name
-                             for c in sc.collection.children_recursive)),
+                      if any(c.name_full == idb.name_full
+                             for c in _scene_collections(sc))),
                      None) or bpy.context.scene
         return _src_for_collection(scene, idb)
     return _Src(idb, idb.joydriver, idb.name)
 
 
+def _instanced_in(scene, coll):
+    """Whether an object of `scene` shows `coll` as a collection instance
+    (what "Link" in the file browser makes: an Empty instancing it)."""
+    try:
+        users = coll.users_dupli_group
+    except Exception:  # noqa: BLE001
+        users = ()
+    for ob in users:
+        try:
+            if scene in ob.users_scene:
+                return True
+        except Exception:  # noqa: BLE001
+            return True
+    return False
+
+
+def _scene_collections(scene):
+    """Collections of `scene` as BlendJoy sees them: those under its master
+    collection, plus those shown in it as collection instances (and what is
+    under those)."""
+    out = list(scene.collection.children_recursive)
+    seen = {c.name_full for c in out}
+    for coll in bpy.data.collections:
+        if coll.name_full in seen or not getattr(
+                getattr(coll, "joydriver", None), "configured", False):
+            continue
+        if _instanced_in(scene, coll):
+            out.append(coll)
+            seen.add(coll.name_full)
+            for ch in coll.children_recursive:
+                if ch.name_full not in seen:
+                    seen.add(ch.name_full)
+                    out.append(ch)
+    return out
+
+
 def _configured_collections(scene):
     """The collections of `scene` that have a configuration of their own
-    (read-only linked ones are left out: they cannot take values)."""
+    (linked ones too: they run, their active bank and mute are kept on the
+    scene)."""
     out = []
     try:
-        for coll in scene.collection.children_recursive:
-            if coll.joydriver.configured and _is_writable(coll):
+        for coll in _scene_collections(scene):
+            if getattr(getattr(coll, "joydriver", None), "configured", False):
                 out.append(coll)
     except Exception:  # noqa: BLE001
         pass
@@ -321,17 +443,19 @@ def _sources(scenes):
     for sc in scenes:
         out.append(_Src(sc, sc.joydriver, sc.name))
         for coll in _configured_collections(sc):
-            if coll.name not in seen:
-                seen.add(coll.name)
+            if coll.name_full not in seen:
+                seen.add(coll.name_full)
                 out.append(_src_for_collection(sc, coll))
     return out
 
 
-def _all_owners():
+def _all_owners(linked=False):
     """Everything that can hold a configuration: the scenes and the
-    collections that have one."""
-    return list(bpy.data.scenes) + [c for c in bpy.data.collections
-                                    if c.joydriver.configured]
+    collections that have one (linked ones only when asked: they cannot be
+    written to)."""
+    return list(bpy.data.scenes) + [
+        c for c in bpy.data.collections
+        if c.joydriver.configured and (linked or _is_writable(c))]
 
 
 def _driver_path(name):
@@ -401,9 +525,18 @@ def _sync_config_list(scene):
     """Keep the Configuration list of `scene` in step with the collections
     that have a configuration. Not for draw code (it adds data)."""
     s = scene.joydriver
-    want = [("", True)] + [(c.name, False)
-                           for c in _configured_collections(scene)]
-    have = [(it.name, it.is_scene) for it in s.config_items]
+    cols = _configured_collections(scene)
+    for c in cols:                      # a linked one needs a record
+        if not _is_writable(c) and _linked_state(scene, c) is None:
+            st = s.linked_state.add()
+            st.name = c.name_full
+            st.active_bank = c.joydriver.active_bank
+            st.drivers_muted = c.joydriver.drivers_muted
+            st.vis_active_tab = c.joydriver.vis_active_tab
+            st.vis_active_elem = c.joydriver.vis_active_elem
+    want = [("", True, False)] + [(c.name_full, False, not _is_writable(c))
+                                  for c in cols]
+    have = [(it.name, it.is_scene, it.linked) for it in s.config_items]
     cur = getattr(s, "config_source", "")
     idx = next((i for i, w in enumerate(want)
                 if w[0] == cur or (not cur and w[1])), 0)
@@ -411,10 +544,11 @@ def _sync_config_list(scene):
     try:
         if want != have:
             s.config_items.clear()
-            for nm, is_scene in want:
+            for nm, is_scene, lk in want:
                 it = s.config_items.add()
                 it.name = nm
                 it.is_scene = is_scene
+                it.linked = lk
         if s.config_index != idx:
             s.config_index = idx
     finally:
@@ -445,7 +579,7 @@ def _select_in_outliner(scene, name):
 
         def find(layer):
             if (layer.collection == scene.collection) if not name else \
-                    layer.collection.name == name:
+                    layer.collection.name_full == name:
                 return layer
             for ch in layer.children:
                 r = find(ch)
@@ -465,27 +599,76 @@ def _in_collection(coll, idb):
     """Whether `idb` belongs to collection `coll` or to one nested inside
     it: an object in it, the data / materials / shape keys of such an
     object, or a collection of the tree itself."""
-    tree = {coll.name} | {c.name for c in coll.children_recursive}
+    tree = {coll.name_full} | {c.name_full for c in coll.children_recursive}
     t = getattr(idb, "rna_type", None)
     kind = getattr(t, "identifier", "")
     if kind == "Collection":
-        return idb.name in tree
+        return idb.name_full in tree
     objs = list(coll.all_objects)
     if kind == "Object":
-        return any(o.name == idb.name for o in objs)
+        return any(o.name_full == idb.name_full for o in objs)
     for o in objs:
         data = getattr(o, "data", None)
-        if data is not None and data.name == idb.name and \
+        if data is not None and data.name_full == idb.name_full and \
                 kind == data.rna_type.identifier:
             return True
         if data is not None and getattr(getattr(data, "shape_keys", None),
-                                        "name", None) == idb.name:
+                                        "name_full", None) == idb.name_full:
             return True
         for slot in getattr(o, "material_slots", ()):
             mat = getattr(slot, "material", None)
-            if mat is not None and mat.name == idb.name:
+            if mat is not None and mat.name_full == idb.name_full:
                 return True
     return False
+
+
+def _bj_texts_in(coll):
+    """The BlendJoy Texts (carriers) read by drivers inside `coll`:
+    {Text: [(kind of datablock, driver count), ...]}."""
+    found = {}
+    for idb in _iter_ids():
+        ad = getattr(idb, "animation_data", None) if \
+            hasattr(idb, "animation_data") else None
+        if ad is None or not len(ad.drivers):
+            continue
+        try:
+            if not _in_collection(coll, idb):
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        kind = idb.rna_type.identifier
+        for fc in ad.drivers:
+            seen = set()
+            for var in fc.driver.variables:
+                for tg in var.targets:
+                    tx = tg.id
+                    if tx is not None and tx.rna_type.identifier == "Text" \
+                            and tx.name.startswith(_CARRIER_NAME) \
+                            and tx not in seen:
+                        seen.add(tx)
+                        d = found.setdefault(tx, {})
+                        d[kind] = d.get(kind, 0) + 1
+    return found
+
+
+def _mirror_texts(src):
+    """For a linked configuration: the Texts its own drivers read (found
+    every few seconds), which get the values too."""
+    now = time.monotonic()
+    ent = _rt["mirrors"].get(src.name)
+    if ent is None or now - ent[0] > 3.0:
+        texts = []
+        try:
+            texts = list(_bj_texts_in(src.coll))
+        except Exception:  # noqa: BLE001
+            pass
+        own = src.raw.carrier
+        if own is not None and own not in texts:
+            texts.append(own)
+        loc = _carrier(src)
+        texts = [x for x in texts if x != loc]
+        ent = _rt["mirrors"][src.name] = (now, texts)
+    return list(ent[1])
 
 
 def _drive_allowed(src, idb):
@@ -518,27 +701,30 @@ def _follow_outliner(scene):
     if last is None or last == key:
         return                      # nothing new (first look just notes it)
     cfgs = _configured_collections(scene)
-    names = {c.name for c in cfgs}
+    names = {c.name_full for c in cfgs}
     root = scene.collection
 
     def pick(colls):
         for k in colls:                         # the collection itself
             if k == root:
                 return ""                       # the scene's own
-            if k.name in names:
-                return k.name
+            if k.name_full in names:
+                return k.name_full
         best = None
         for k in colls:                         # else the innermost
             for c in cfgs:                      # configured parent
-                if any(d.name == k.name for d in c.children_recursive):
+                if any(d.name_full == k.name_full
+                       for d in c.children_recursive):
                     n = len(c.children_recursive)
                     if best is None or n < best[0]:
-                        best = (n, c.name)
+                        best = (n, c.name_full)
         return best[1] if best else None
 
     target = None
     if ob is not None and key[1] and (key[0] != last[0] or not last[1]):
-        target = pick(list(ob.users_collection))
+        inst = getattr(ob, "instance_collection", None)
+        target = pick(([inst] if inst is not None else [])
+                      + list(ob.users_collection))
     if target is None and key[2] != last[2] and lc is not None:
         target = pick([lc.collection])
     if target is not None and s.config_source != target:
@@ -781,17 +967,35 @@ def _bank_name(s, n, short=False):
     return name + _owner_suffix(s)
 
 
+def _abank(s):
+    """The active bank of settings `s` as the panels should show it. For a
+    linked collection that is the scene's record, not the linked data's
+    saved value."""
+    try:
+        idb = s.id_data
+        if idb.rna_type.identifier == "Collection" and \
+                getattr(idb, "library", None) is not None:
+            for st in bpy.context.scene.joydriver.linked_state:
+                if st.name == idb.name_full:
+                    return st.active_bank
+    except Exception:  # noqa: BLE001
+        pass
+    return s.active_bank
+
+
 def _shown_bank(s):
     """The bank whose settings are shown: the active one, or the one
     selected in the Banks list while All is active."""
-    if s.active_bank:
-        return s.active_bank
+    if _abank(s):
+        return _abank(s)
     return min(max(1, s.bank_list_index + 1), max(1, s.bank_count))
 
 
 def _bank_locked(s, n):
     """True when the elements of bank `n` (0 is All) are locked against
     editing in the controller view."""
+    if isinstance(s, _LinkedView):
+        return True                     # linked data cannot be edited
     try:
         if n == 0:
             return bool(s.bank_all_lock)
@@ -805,7 +1009,7 @@ def _draw_all_row(layout, s):
     """The All row above a bank list: the dot makes every mapping active."""
     row = layout.row(align=True)
     row.label(text="All")
-    on = s.active_bank == 0
+    on = _abank(s) == 0
     row.operator("joydriver.bank_set", text="", depress=on,
                  icon="RADIOBUT_ON" if on else "RADIOBUT_OFF").bank = 0
     row.prop(s, "bank_all_lock", text="", emboss=False,
