@@ -11,7 +11,7 @@ picks it up again.
 import json
 import os
 
-from .common import _rt
+from .common import _dev, _rt
 from .profiles import _joy_info, _profile_dir
 
 _FILE = "nicknames.json"
@@ -162,7 +162,7 @@ def _apply_auto_name(sc, m):
     s = sc.joydriver
     if not s.auto_name or m.source == "WAVE":
         return False
-    new = _auto_name(s, m)
+    new = _auto_name(_dev(sc), m)
     if new and new != m.name:
         m.name = new
         return True

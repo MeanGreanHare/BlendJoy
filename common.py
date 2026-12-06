@@ -124,7 +124,9 @@ _rt = {
     "seen": set(),       # (index, guid) pairs present at last scan
     "need_scan": True,   # force a rescan on the next tick
     "auto_msg": "",      # last auto-load message for the UI
-    "out": {},           # (scene, mapping) -> current output value
+    "out": {},           # (scope, mapping) -> current output value
+    "ol_last": {},       # scene -> (active object, active collection) last seen
+    "cfgs": {},          # scope -> its settings (scene or collection config)
     "migrated": False,   # legacy Scene-target drivers already converted
     "idle_since": None,  # when polling was last switched off
     "stats": None,       # rolling performance counters
@@ -184,7 +186,7 @@ _LEGACY_CARRIER_NAMES = ("JoystickDrivers",)   # pre-rename files
 _LEGACY_RE = re.compile(r'^joydriver\.mappings\["(.*)"\]\.value$')
 
 
-def _carrier():
+def _global_carrier():
     t = bpy.data.texts.get(_CARRIER_NAME)
     if t is None:
         for old in _LEGACY_CARRIER_NAMES:
@@ -196,6 +198,140 @@ def _carrier():
         t = bpy.data.texts.new(_CARRIER_NAME)
         t.use_fake_user = True      # keep it when the file is saved
     return t
+
+
+class _Src:
+    """One configuration at work: the scene's, or a collection's own. It
+    stands in for the Scene wherever the engine takes one: `name` is the
+    key its values are stored under, `joydriver` its settings, and every
+    other attribute (frame, update_tag...) comes from the real scene."""
+
+    def __init__(self, scene, cfg, name, coll=None):
+        self.scene = scene
+        self.joydriver = cfg
+        self.name = name
+        self.coll = coll
+
+    @property
+    def carrier(self):
+        return None if self.coll is None else self.joydriver.carrier
+
+    @property
+    def device(self):
+        """The scene's own settings: devices, rate, names are shared."""
+        return self.scene.joydriver
+
+    def __getattr__(self, k):
+        if k in ("scene", "joydriver", "name", "coll"):
+            raise AttributeError(k)
+        return getattr(self.scene, k)
+
+
+def _scope_key(coll):
+    return "C:" + coll.name
+
+
+def _is_writable(idb):
+    return idb is not None and getattr(idb, "library", None) is None
+
+
+def _carrier(sc=None):
+    """The Text datablock the drivers of a configuration read: one shared by
+    the scenes, or one of a collection's own (so it travels with the
+    collection)."""
+    if isinstance(sc, _Src) and sc.coll is not None:
+        t = sc.joydriver.carrier
+        if t is None:
+            try:
+                t = bpy.data.texts.new(_CARRIER_NAME + " " + sc.coll.name)
+                t.use_fake_user = True
+                sc.joydriver.carrier = t
+            except Exception:  # noqa: BLE001
+                return _global_carrier()
+        return t
+    return _global_carrier()
+
+
+def _scope(idb):
+    """The key the values of a Scene's or Collection's configuration are
+    stored under."""
+    return "C:" + idb.name if idb.rna_type.identifier == "Collection" \
+        else idb.name
+
+
+def _real_scene(sc):
+    return sc.scene if isinstance(sc, _Src) else sc
+
+
+def _dev(sc):
+    """The settings that belong to the scene itself (devices, rate, ...),
+    for a scene or for a configuration source."""
+    return _real_scene(sc).joydriver
+
+
+def _src_for_collection(scene, coll):
+    return _Src(scene, coll.joydriver, _scope_key(coll), coll)
+
+
+def _src(scene):
+    """The configuration the panels show for `scene`: its own, or the chosen
+    collection's."""
+    name = getattr(scene.joydriver, "config_source", "")
+    if name:
+        coll = bpy.data.collections.get(name)
+        if coll is not None and coll.joydriver.configured:
+            return _src_for_collection(scene, coll)
+    return _Src(scene, scene.joydriver, getattr(scene, "name", ""))
+
+
+def _cfg(scene):
+    """The settings of the configuration shown for `scene`."""
+    return _src(scene).joydriver
+
+
+def _src_of(idb):
+    """The configuration source that owns settings living on `idb` (a Scene
+    or a Collection)."""
+    if idb.rna_type.identifier == "Collection":
+        scene = next((sc for sc in bpy.data.scenes
+                      if any(c.name == idb.name
+                             for c in sc.collection.children_recursive)),
+                     None) or bpy.context.scene
+        return _src_for_collection(scene, idb)
+    return _Src(idb, idb.joydriver, idb.name)
+
+
+def _configured_collections(scene):
+    """The collections of `scene` that have a configuration of their own
+    (read-only linked ones are left out: they cannot take values)."""
+    out = []
+    try:
+        for coll in scene.collection.children_recursive:
+            if coll.joydriver.configured and _is_writable(coll):
+                out.append(coll)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _sources(scenes):
+    """Every configuration at work: each scene's, then the collections under
+    it that have one (a collection used in two scenes runs once)."""
+    out, seen = [], set()
+    for sc in scenes:
+        out.append(_Src(sc, sc.joydriver, sc.name))
+        for coll in _configured_collections(sc):
+            if coll.name not in seen:
+                seen.add(coll.name)
+                out.append(_src_for_collection(sc, coll))
+    return out
+
+
+def _all_owners():
+    """Everything that can hold a configuration: the scenes and the
+    collections that have one."""
+    return list(bpy.data.scenes) + [c for c in bpy.data.collections
+                                    if c.joydriver.configured]
 
 
 def _driver_path(name):
@@ -221,7 +357,8 @@ def _iter_ids():
 
 
 def _rewrite_driver_paths(scene, old, new):
-    carrier = _carrier()
+    carrier = _carrier(scene)
+    scene = _real_scene(scene)
     o, n = _driver_path(old), _driver_path(new)
     lo, ln = _legacy_driver_path(old), _legacy_driver_path(new)
     for idb in _iter_ids():
@@ -258,6 +395,167 @@ def _mute_for(s, m):
         if s.mute_inactive_banks and s.active_bank and b != s.active_bank:
             return True
     return False
+
+
+def _sync_config_list(scene):
+    """Keep the Configuration list of `scene` in step with the collections
+    that have a configuration. Not for draw code (it adds data)."""
+    s = scene.joydriver
+    want = [("", True)] + [(c.name, False)
+                           for c in _configured_collections(scene)]
+    have = [(it.name, it.is_scene) for it in s.config_items]
+    cur = getattr(s, "config_source", "")
+    idx = next((i for i, w in enumerate(want)
+                if w[0] == cur or (not cur and w[1])), 0)
+    _rt["cfg_sync"] = True
+    try:
+        if want != have:
+            s.config_items.clear()
+            for nm, is_scene in want:
+                it = s.config_items.add()
+                it.name = nm
+                it.is_scene = is_scene
+        if s.config_index != idx:
+            s.config_index = idx
+    finally:
+        _rt["cfg_sync"] = False
+
+
+def _ol_state(scene):
+    """(view layer, active object, active collection, change key) of the
+    Outliner for `scene`. The key holds the active object, whether it is
+    selected (clicking an already active object selects it again) and the
+    active collection."""
+    vl = bpy.context.view_layer
+    if bpy.context.scene != scene:
+        vl = scene.view_layers[0]
+    ob = vl.objects.active
+    lc = vl.active_layer_collection
+    sel = bool(ob is not None and ob.select_get(view_layer=vl))
+    return vl, ob, lc, (ob.name if ob is not None else "", sel,
+                        lc.collection.name if lc is not None else "")
+
+
+def _select_in_outliner(scene, name):
+    """Make collection `name` ("" = the scene's own) the active one of the
+    Outliner, so that picking a configuration in the list is followed there.
+    """
+    try:
+        vl, ob, lc, key = _ol_state(scene)
+
+        def find(layer):
+            if (layer.collection == scene.collection) if not name else \
+                    layer.collection.name == name:
+                return layer
+            for ch in layer.children:
+                r = find(ch)
+                if r is not None:
+                    return r
+            return None
+
+        hit = find(vl.layer_collection)
+        if hit is not None and hit != lc:
+            vl.active_layer_collection = hit
+            _rt["ol_last"][scene.name] = _ol_state(scene)[3]
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _in_collection(coll, idb):
+    """Whether `idb` belongs to collection `coll` or to one nested inside
+    it: an object in it, the data / materials / shape keys of such an
+    object, or a collection of the tree itself."""
+    tree = {coll.name} | {c.name for c in coll.children_recursive}
+    t = getattr(idb, "rna_type", None)
+    kind = getattr(t, "identifier", "")
+    if kind == "Collection":
+        return idb.name in tree
+    objs = list(coll.all_objects)
+    if kind == "Object":
+        return any(o.name == idb.name for o in objs)
+    for o in objs:
+        data = getattr(o, "data", None)
+        if data is not None and data.name == idb.name and \
+                kind == data.rna_type.identifier:
+            return True
+        if data is not None and getattr(getattr(data, "shape_keys", None),
+                                        "name", None) == idb.name:
+            return True
+        for slot in getattr(o, "material_slots", ()):
+            mat = getattr(slot, "material", None)
+            if mat is not None and mat.name == idb.name:
+                return True
+    return False
+
+
+def _drive_allowed(src, idb):
+    """False when `src` is a collection's configuration that only drives
+    things inside its collection and `idb` is outside it."""
+    if getattr(src, "coll", None) is None:
+        return True
+    if not getattr(src.joydriver, "restrict_to_collection", False):
+        return True
+    try:
+        return _in_collection(src.coll, idb)
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _follow_outliner(scene):
+    """When "Follow Outliner Selection" is on: choose the configuration of
+    the collection the user just selected in the Outliner, or of the one
+    holding the object just selected. Only collections that have been added
+    to the list count."""
+    s = scene.joydriver
+    if not getattr(s, "sync_outliner", False):
+        return
+    try:
+        vl, ob, lc, key = _ol_state(scene)
+    except Exception:  # noqa: BLE001
+        return
+    last = _rt["ol_last"].get(scene.name)
+    _rt["ol_last"][scene.name] = key
+    if last is None or last == key:
+        return                      # nothing new (first look just notes it)
+    cfgs = _configured_collections(scene)
+    names = {c.name for c in cfgs}
+    root = scene.collection
+
+    def pick(colls):
+        for k in colls:                         # the collection itself
+            if k == root:
+                return ""                       # the scene's own
+            if k.name in names:
+                return k.name
+        best = None
+        for k in colls:                         # else the innermost
+            for c in cfgs:                      # configured parent
+                if any(d.name == k.name for d in c.children_recursive):
+                    n = len(c.children_recursive)
+                    if best is None or n < best[0]:
+                        best = (n, c.name)
+        return best[1] if best else None
+
+    target = None
+    if ob is not None and key[1] and (key[0] != last[0] or not last[1]):
+        target = pick(list(ob.users_collection))
+    if target is None and key[2] != last[2] and lc is not None:
+        target = pick([lc.collection])
+    if target is not None and s.config_source != target:
+        s.config_source = target
+        _sync_config_list(scene)
+
+
+def _config_muted(src):
+    """True when `src` (a configuration) is muted because the scene mutes
+    every configuration except the one chosen in the Configuration row."""
+    try:
+        dev = _dev(src)
+        if not getattr(dev, "mute_other_configs", False):
+            return False
+        return src.name != _src(_real_scene(src)).name
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _clear_learning(s):

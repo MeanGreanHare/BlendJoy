@@ -7,7 +7,7 @@ import time
 
 import bpy
 
-from .common import (_carrier, _iter_ids, _mute_for, _redraw_ui, _rt,
+from .common import (_carrier, _config_muted, _iter_ids, _mute_for, _redraw_ui, _rt,
                      _toggle_bank_mute, _zero)
 from .devices import _detect_input
 
@@ -153,8 +153,9 @@ def _apply_mutes(sc):
     own Mute, and the bank mutes. Drivers whose mapping is not found follow
     the global switch only."""
     s = sc.joydriver
-    carrier = _carrier()
+    carrier = _carrier(sc)
     by_name = {m.name: m for m in s.mappings}
+    cm = _config_muted(sc)
     total = muted = 0
     for _idb, fc in _find_driven(carrier):
         name = None
@@ -163,7 +164,7 @@ def _apply_mutes(sc):
                 if t.id is not None and t.id == carrier:
                     name = _path_name(getattr(t, "data_path", ""))
         m = by_name.get(name)
-        want = s.drivers_muted if m is None else _mute_for(s, m)
+        want = cm or (s.drivers_muted if m is None else _mute_for(s, m))
         if fc.mute != want:
             fc.mute = want
         total += 1
@@ -185,7 +186,7 @@ def _key_driven(sc):
     frame = sc.frame_current
     keyed = failed = 0
     skipped = 0
-    for idb, fc in _find_driven(_carrier()):
+    for idb, fc in _find_driven(_carrier(sc)):
         if fc.mute:
             skipped += 1                # not live: its value is not driven
             continue
@@ -263,7 +264,7 @@ def _record_tick(sc):
             return                        # not due yet (a loop restart is)
     r["last_check"] = frame
     if r["driven"] is None:
-        r["driven"] = _find_driven(_carrier())
+        r["driven"] = _find_driven(_carrier(sc))
     try:
         depsgraph = bpy.context.evaluated_depsgraph_get()
     except Exception:  # noqa: BLE001

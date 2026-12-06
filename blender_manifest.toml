@@ -1,32 +1,24 @@
 schema_version = "1.0.0"
 
-id = "blendjoy"
-version = "0.7.0"
-name = "BlendJoy"
-tagline = "Map controllers to drivers, with a visual controller view"
-maintainer = "Grean"
+id = "blendjoyexp"
+version = "0.12.8"
+name = "BlendJoy Experimental"
+tagline = "BlendJoy with a configuration of its own for each collection (experimental)"
+maintainer = "Critter Smoothie"
 type = "add-on"
 
 blender_version_min = "5.0.0"
 license = ["SPDX:GPL-3.0-or-later"]
 platforms = ["windows-x64", "linux-x64"]
 
-# pygame-ce (the maintained fork of pygame; it still imports as `pygame`).
-# One wheel per platform. Match the cpXY tag to Blender's Python (check in
-# Blender's Python console:  import sys; print(sys.version)
-#   3.11 -> cp311, 3.13 -> cp313).
-# Use the EXACT filenames that `pip download` produces. Build per-platform
-# packages with:
-#   blender --command extension build --split-platforms
-wheels = [
-  "./wheels/pygame_ce-2.5.8-cp313-cp313-win_amd64.whl",
-  "./wheels/pygame_ce-2.5.8-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
-]
+# pygame-ce is not bundled: the panel's Install pygame-ce button downloads
+# it into Blender's user modules. To bundle it instead, add a wheels list
+# here (see the README).
 
 # Blender shows these to the user. Reasons must stay short.
 [permissions]
 network = "Download pygame-ce from PyPI when you click Install"
-files = "Save controller profiles; install pygame-ce to user modules"
+files = "Save controller profiles; read MIDI ports; install pygame-ce to user modules"
 clipboard = "Read the property path for per-component drivers"
 
 [build]

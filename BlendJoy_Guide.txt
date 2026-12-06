@@ -41,6 +41,8 @@ off, the plugin does no work, and SDL is released after about 10 seconds.
 2. INSTALLATION
 -------------------------------------------------------------------------
 
+The simplest method is to just download the zip file from the Github page, and then drag the already-zipped folder onto the Blender window.
+
 1. Zip the "blendjoy" folder (it must contain __init__.py and
    blender_manifest.toml).
 2. In Blender: Preferences > Get Extensions > Install from Disk, and pick
@@ -1379,3 +1381,99 @@ Version 0.11.0: the experimental features are now part of BlendJoy
   text fills and outlines, bank switch aliases and the stacking buttons) is
   in the main BlendJoy. Files saved with 0.9.0 open as before. Configurations
   tied to collections are not part of this version.
+
+
+Version 0.12.0 (experimental): configurations tied to collections
+  A collection can have a BlendJoy configuration of its own: mappings,
+  banks, actions and its own controller view. It is kept in the collection,
+  so it travels with it when the collection is appended or linked into
+  another file.
+  * Main panel, Configuration row: choose Scene or a collection to edit.
+    "Add" gives a collection a configuration, "Remove" switches it off (the
+    data stays in the collection, it just stops running).
+  * Everything runs at once: the scene's configuration and those of all the
+    configured collections of the scene. Device settings (devices, rate,
+    MIDI, nicknames) always stay with the scene.
+  * Each collection has its own carrier text ("BlendJoy <collection>"); the
+    drivers of its mappings read from it. The scene's drivers keep using
+    the shared "BlendJoy" text.
+  * The same mapping name may be used in the scene and in collections; the
+    values are kept apart.
+  * Bank names from a collection get the collection's name added.
+  * Linked (read-only) collections are skipped.
+  * Profiles and auto-load stay with the scene.
+  * Untested inside Blender itself: tell me what misbehaves.
+
+Version 0.12.1 (experimental): muting configurations
+  * Each configuration has its own Mute Drivers switch. When collections
+    have configurations, the main panel lists a mute button for the scene
+    and for each collection, so any of them can be muted without switching
+    to it.
+  * "Mute all but the one chosen above" mutes the drivers of every
+    configuration except the one selected in the Configuration row (scene
+    or collection). Pick another collection and the live one follows.
+  * Bank mutes and per-mapping mutes still work inside each configuration.
+
+Version 0.12.2 (experimental): the configuration list
+  * The Configuration dropdown is now a list. "Scene" is always the first
+    row; a collection appears below it only after you add it with "+".
+    Click a row to edit that configuration; "-" removes the selected
+    collection's configuration.
+  * The speaker icon at the right of each row mutes that configuration's
+    drivers. The earlier row of mute buttons is gone.
+  * "Mute all but the one chosen above" is unchanged: it mutes every
+    configuration except the selected row.
+
+Version 0.12.3 (experimental): copy a configuration
+  * The Duplicate button beside the configuration list copies the selected
+    configuration (the scene's or a collection's) onto another: pick the
+    target in the dialog. The target can be the scene or any local
+    collection, with or without a configuration yet; it is replaced by the
+    copy.
+  * Copied: mappings, banks (names, colours, mutes, locks), bank switches,
+    actions and, if "Controller View" is on, the tabs, pictures and
+    elements.
+  * Not copied: drivers. The copies drive nothing until you point them at
+    properties (right-click > Drive with Joystick: <mapping>). Devices,
+    rate, MIDI, nicknames and profiles stay with the scene.
+  * The undo history can take the copy back.
+
+Version 0.12.4 (experimental): follow the Outliner, layout
+  * The Configurations list now lives inside the collapsible Banks section,
+    with its add, remove and copy buttons and the mute checkbox.
+  * "Follow Outliner Selection" (same place): click a collection in the
+    Outliner and the Configurations list switches to it; click an object
+    and it switches to the collection that holds the object. Only
+    collections that were added to the list are followed. A collection
+    inside a configured collection follows its nearest configured parent,
+    and the Scene Collection (or an object directly in it) selects the
+    scene's configuration. Any other click leaves the choice alone. The change is picked up on the next
+    timer tick, so it follows a click, not a stale selection.
+  * The mapping list has a "Mappings" header.
+
+Version 0.12.5: Outliner following also works for collections inside
+  collections and for the scene.
+
+Version 0.12.6: Outliner following, both ways
+  * Clicking an object that is already the active one now syncs too (the
+    follow notices that it was selected again).
+  * With "Follow Outliner Selection" on, clicking a row of the
+    Configurations list also makes that collection the active collection of
+    the Outliner (the Scene row selects the Scene Collection).
+
+Version 0.12.7: layout
+  * The section is now called "Configurations and Banks"; its header shows
+    the configuration first, then the active bank, for example
+    "(Ship: Bank 2)" or "(Scene: All banks)".
+  * Inside it, "Collections" (the configuration list, copy, Follow Outliner
+    Selection, mute checkbox) and "Banks" are separate collapsible parts,
+    both open by default.
+  * A bank switch's Target Bank is a menu listing the banks by name.
+
+Version 0.12.8: keep a collection's drivers inside it
+  * In the Collections section, with a collection selected, "Only Drive Its
+    Own Collection" refuses to add drivers (Drive with Joystick, or paste)
+    to anything outside that collection. Nested collections and everything
+    in them count as inside, and so do the mesh / curve data, materials and
+    shape keys of the objects inside. The scene's own configuration is
+    never restricted. Drivers that already exist are not touched.

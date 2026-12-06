@@ -31,7 +31,8 @@ from bpy.types import (AddonPreferences, Menu, NodeTree, Operator, Panel,
 from gpu_extras.batch import batch_for_shader
 
 from .banks import _set_bank
-from .common import (_CARRIER_NAME, _bank_color, _bank_locked, _bank_entry, _bank_label,
+from .common import (_CARRIER_NAME, _all_owners, _bank_color, _bank_locked,
+                     _cfg, _scope, _src, _bank_entry, _bank_label,
                      _draw_all_row,
                      _bank_muted, _bank_name,
                      _carrier, _is_trigger, _low, _out, _out_scale,
@@ -1734,7 +1735,7 @@ def _draw_view():
     region = bpy.context.region
     if region is None or region.type != "WINDOW":
         return
-    sc = bpy.context.scene
+    sc = _src(bpy.context.scene)
     s = sc.joydriver
     w, h = region.width, region.height
     v2d = region.view2d
@@ -1902,7 +1903,7 @@ class JOYDRIVER_OT_vis_item(Operator):
                           names.get(props.kind, ""))
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         if self.kind == "TAB":
             msg = _tab_action(s, self.action)
         elif self.kind == "ELEM":
@@ -1924,7 +1925,7 @@ class JOYDRIVER_OT_vis_add_all(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         if _tab_locked(s):
             self.report({"WARNING"}, _LOCKED)
             return {"CANCELLED"}
@@ -1951,7 +1952,7 @@ class JOYDRIVER_OT_vis_add_text(Operator):
                 if props.block else "Add a one-line label to this tab")
 
     def execute(self, context):
-        msg = _add_text(context.scene.joydriver, _view_centre(context),
+        msg = _add_text(_cfg(context.scene), _view_centre(context),
                         self.block, self.value)
         if msg:
             self.report({"WARNING"}, msg)
@@ -1967,12 +1968,12 @@ class JOYDRIVER_OT_vis_unlink(Operator):
 
     @classmethod
     def poll(cls, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         i = s.vis_active_elem
         return 0 <= i < len(s.vis_elems) and s.vis_elems[i].source_eid != 0
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         s.vis_elems[s.vis_active_elem].source_eid = 0
         vis_dirty()
         return {"FINISHED"}
@@ -1997,7 +1998,7 @@ class JOYDRIVER_OT_vis_add_image(Operator):
     def execute(self, context):
         if not self.filepath:
             return {"CANCELLED"}
-        msg = _add_image(context.scene.joydriver, self.filepath,
+        msg = _add_image(_cfg(context.scene), self.filepath,
                          _view_centre(context))
         if msg:
             self.report({"WARNING"}, msg)
@@ -2037,7 +2038,7 @@ class JOYDRIVER_OT_vis_drop_image(Operator):
 
     def execute(self, context):
         import os
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         paths = ([os.path.join(self.directory, f.name) for f in self.files]
                  if self.files else [self.filepath])
         paths = [p for p in paths if p]
@@ -2082,12 +2083,12 @@ class JOYDRIVER_OT_copy_element_driver(Operator):
 
     @classmethod
     def poll(cls, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         i = s.vis_active_elem
         return 0 <= i < len(s.vis_elems) and bool(s.vis_elems[i].mapping)
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         e = s.vis_elems[s.vis_active_elem]
         k = next((k for k, m in enumerate(s.mappings)
                   if m.name == e.mapping), -1)
@@ -2099,7 +2100,7 @@ class JOYDRIVER_OT_copy_element_driver(Operator):
         carrier = _carrier()
         if e.mapping not in carrier:
             carrier[e.mapping] = _rt["out"].get(
-                (context.scene.name, e.mapping), 0.0)
+                (_src(context.scene).name, e.mapping), 0.0)
         _rt["copied_driver"] = e.mapping
         context.window_manager.clipboard = _driver_path(e.mapping)
         self.report({"INFO"}, "Copied the driver for '%s'. Right-click a "
@@ -2114,7 +2115,7 @@ class JOYDRIVER_MT_view_elem(Menu):
 
     def draw(self, context):
         layout = self.layout
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         i = s.vis_active_elem
         if 0 <= i < len(s.vis_elems) and s.vis_elems[i].mapping:
             layout.operator("joydriver.copy_element_driver", icon="DRIVER")
@@ -2143,7 +2144,7 @@ class JOYDRIVER_OT_view_edit_text(Operator):
         return _is_view(context) and r is not None and r.type == "WINDOW"
 
     def invoke(self, context, event):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         v2d = context.region.view2d
         scale = abs(v2d.view_to_region(1.0, 0.0, clip=False)[0]
                     - v2d.view_to_region(0.0, 0.0, clip=False)[0]) or 1.0
@@ -2167,7 +2168,7 @@ class JOYDRIVER_OT_view_edit_text(Operator):
         return {"RUNNING_MODAL"}
 
     def _finish(self, context, commit):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         i = _ed["idx"]
         if (commit and 0 <= i < len(s.vis_elems)
                 and not _elem_locked(s, s.vis_elems[i])):
@@ -2186,7 +2187,7 @@ class JOYDRIVER_OT_view_edit_text(Operator):
         self._finish(context, False)
 
     def modal(self, context, event):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         i = _ed["idx"]
         if not (0 <= i < len(s.vis_elems)):
             self._finish(context, False)
@@ -2274,7 +2275,7 @@ class JOYDRIVER_OT_vis_colors_apply(Operator):
     all_tabs: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        n = _apply_to_elements(context.scene.joydriver, self.all_tabs)
+        n = _apply_to_elements(_cfg(context.scene), self.all_tabs)
         vis_dirty()
         self.report({"INFO"}, "%d element(s) recoloured" % n)
         return {"FINISHED"}
@@ -2288,13 +2289,13 @@ class JOYDRIVER_OT_vis_colors_from_element(Operator):
 
     @classmethod
     def poll(cls, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         i = s.vis_active_elem
         return (0 <= i < len(s.vis_elems) and s.vis_elems[i].kind == "INPUT"
                 and _prefs() is not None)
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         e = s.vis_elems[s.vis_active_elem]
         p = _prefs()
         for k in _COLOR_SLOTS + _USE_SLOTS:
@@ -2324,7 +2325,7 @@ class JOYDRIVER_OT_vis_add_box(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        msg = _add_box(context.scene.joydriver, _view_centre(context))
+        msg = _add_box(_cfg(context.scene), _view_centre(context))
         if msg:
             self.report({"WARNING"}, msg)
         vis_dirty()
@@ -2342,7 +2343,7 @@ class JOYDRIVER_OT_vis_add_line(Operator):
                         options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        msg = _add_line(context.scene.joydriver, _view_centre(context),
+        msg = _add_line(_cfg(context.scene), _view_centre(context),
                         self.style)
         if msg:
             self.report({"WARNING"}, msg)
@@ -2368,7 +2369,7 @@ class JOYDRIVER_OT_bank_edit(Operator):
                                min=0.0, max=1.0, default=(0.6, 0.6, 0.62))
 
     def invoke(self, context, event):
-        info = _bank_entry(context.scene.joydriver, self.bank)
+        info = _bank_entry(_cfg(context.scene), self.bank)
         if info is None:
             return {"CANCELLED"}
         self.name, self.label, self.icon = info.name, info.label, info.icon
@@ -2386,7 +2387,7 @@ class JOYDRIVER_OT_bank_edit(Operator):
             self.layout.prop(self, "color")
 
     def execute(self, context):
-        info = _bank_entry(context.scene.joydriver, self.bank)
+        info = _bank_entry(_cfg(context.scene), self.bank)
         if info is not None:
             if self.bank:
                 info.name = self.name
@@ -2402,7 +2403,7 @@ _dialog_bank_cache = []
 
 def _dialog_bank_items(self, context):
     """Bank choices for the tab dialog: All, then every bank by name."""
-    s = context.scene.joydriver
+    s = _cfg(context.scene)
     items = [("0", "All", "Not tied to a bank")]
     for n in range(1, max(s.bank_count, 1) + 1):
         items.append((str(n), _bank_name(s, n), "Tied to this bank"))
@@ -2429,7 +2430,7 @@ class JOYDRIVER_OT_tab_edit(Operator):
                                min=0.0, max=1.0, default=(0.45, 0.45, 0.5))
 
     def invoke(self, context, event):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         if not 0 <= self.index < len(s.vis_tabs):
             return {"CANCELLED"}
         t = s.vis_tabs[self.index]
@@ -2454,7 +2455,7 @@ class JOYDRIVER_OT_tab_edit(Operator):
         sub.prop(self, "color", text="")
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         if 0 <= self.index < len(s.vis_tabs):
             t = s.vis_tabs[self.index]
             t.name, t.bank, t.device = self.name, int(self.bank), self.device
@@ -2563,7 +2564,7 @@ class JOYDRIVER_OT_view_press(Operator):
         return _is_view(context) and r is not None and r.type == "WINDOW"
 
     def invoke(self, context, event):
-        sc = context.scene
+        sc = _src(context.scene)
         s = sc.joydriver
         region = context.region
         mx, my = event.mouse_region_x, event.mouse_region_y
@@ -2689,7 +2690,7 @@ class JOYDRIVER_OT_view_press(Operator):
         return {"RUNNING_MODAL"}
 
     def modal(self, context, event):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         if self._idx >= len(s.vis_elems):
             return {"CANCELLED"}
         e = s.vis_elems[self._idx]
@@ -2760,7 +2761,7 @@ class JOYDRIVER_OT_view_hover(Operator):
 
     def invoke(self, context, event):
         try:
-            s = context.scene.joydriver
+            s = _cfg(context.scene)
             i = _hover_for(s, context.region.view2d, event.mouse_region_x,
                            event.mouse_region_y)
             if i != _hover["idx"]:
@@ -2781,7 +2782,7 @@ class JOYDRIVER_OT_view_rmb(Operator):
         return _is_view(context) and r is not None and r.type == "WINDOW"
 
     def invoke(self, context, event):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         r = context.region
         what, n = _hit_ui(r.width, r.height, s, event.mouse_region_x,
                           event.mouse_region_y)
@@ -2948,7 +2949,7 @@ class JOYDRIVER_PT_vis_tabs(_ViewPanel, Panel):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         row = layout.row()
         row.template_list("JOYDRIVER_UL_vtabs", "", s, "vis_tabs", s,
                           "vis_active_tab", rows=3)
@@ -3008,7 +3009,7 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         row = layout.row(align=True)
         row.prop(s, "vis_flt_images", text="", toggle=True,
                  icon="IMAGE_DATA")
@@ -3186,7 +3187,7 @@ class JOYDRIVER_PT_vis_layers(_ViewPanel, Panel):
 
     @classmethod
     def poll(cls, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         i = s.vis_active_elem
         return (_is_view(context) and 0 <= i < len(s.vis_elems)
                 and s.vis_elems[i].tab == _tab_uid(s))
@@ -3196,7 +3197,7 @@ class JOYDRIVER_PT_vis_layers(_ViewPanel, Panel):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         e = s.vis_elems[s.vis_active_elem]
         row = layout.row()
         row.template_list("JOYDRIVER_UL_vlayers", "", e, "layers", e,
@@ -3230,7 +3231,7 @@ class JOYDRIVER_PT_vis_view(_ViewPanel, Panel):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         layout.prop(s, "vis_snap")
         layout.prop(s, "vis_grid")
         layout.prop(s, "vis_pic_fix")
@@ -3277,29 +3278,30 @@ def _visual_tick(live):
     now = time.monotonic()
     if _vis["ready"] or now - _v["t_img"] > 2.0:
         _v["t_img"] = now
-        paths = [layer.image for sc in bpy.data.scenes
+        owners = _all_owners()
+        paths = [layer.image for sc in owners
                  for e in sc.joydriver.vis_elems for layer in e.layers
                  if layer.image]
-        paths += [b.icon for sc in bpy.data.scenes
+        paths += [b.icon for sc in owners
                   for b in sc.joydriver.bank_info if b.icon]
-        paths += [t.icon for sc in bpy.data.scenes
+        paths += [t.icon for sc in owners
                   for t in sc.joydriver.vis_tabs if t.icon]
-        paths += [sc.joydriver.bank_all_icon for sc in bpy.data.scenes
+        paths += [sc.joydriver.bank_all_icon for sc in owners
                   if sc.joydriver.bank_all_icon]
         vis_refresh(paths)
         try:
-            vis_apply_colorspace(bpy.context.scene.joydriver.vis_pic_fix)
+            vis_apply_colorspace(_cfg(bpy.context.scene).vis_pic_fix)
         except Exception:  # noqa: BLE001
             pass
     if now - _v["t_shape"] > 0.5:
         _v["t_shape"] = now
-        for sc in bpy.data.scenes:
+        for sc in _all_owners():
             _auto_shape(sc.joydriver)
-    for sc in bpy.data.scenes:
+    for sc in _all_owners():
         s = sc.joydriver
-        last = _v["bank"].get(sc.name)
+        last = _v["bank"].get(_scope(sc))
         if last != s.active_bank:
-            _v["bank"][sc.name] = s.active_bank
+            _v["bank"][_scope(sc)] = s.active_bank
             if s.vis_follow_bank and last is not None:
                 for i, t in enumerate(s.vis_tabs):
                     if t.bank == s.active_bank:

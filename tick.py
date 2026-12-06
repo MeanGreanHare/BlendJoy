@@ -5,7 +5,9 @@ import time
 
 import bpy
 
-from .common import _carrier, _guarded, _log_error, _redraw_ui, _redraw_viewports, _rt
+from .common import (_all_owners, _carrier, _dev, _guarded, _log_error,
+                     _redraw_ui, _redraw_viewports, _rt, _sources,
+                     _follow_outliner, _sync_config_list)
 from . import linuxinput, midiinput
 from .devices import _init, _learn, _rescan, _shutdown, _sync_slots
 from .icons import _icons_poll
@@ -43,15 +45,21 @@ def _tick_impl():
         _migrate_legacy_drivers()
         _migrate_wave_gate()
         _migrate_index_base()           # after the wave-gate carry-over
-        _ensure_banks(bpy.data.scenes)
-        _ensure_visual(bpy.data.scenes)
+        _ensure_banks(_all_owners())
+        _ensure_visual(_all_owners())
+        for _sc in bpy.data.scenes:
+            _sync_config_list(_sc)
     elif time.monotonic() - _rt["stamp_t"] > 2.0:
         _rt["stamp_t"] = time.monotonic()
         _stamp_new_scenes()
         _sync_nicks(bpy.data.scenes)    # also covers scenes enabled later
-        _ensure_banks(bpy.data.scenes)
-        _ensure_visual(bpy.data.scenes)
+        _ensure_banks(_all_owners())
+        _ensure_visual(_all_owners())
+        for _sc in bpy.data.scenes:
+            _sync_config_list(_sc)
 
+    for _sc in bpy.data.scenes:
+        _follow_outliner(_sc)
     scenes = [sc for sc in bpy.data.scenes if sc.joydriver.enabled]
     _visual_tick(bool(scenes))          # pictures, bank following, redraws
     if not scenes:
@@ -91,16 +99,19 @@ def _tick_impl():
     _auto_apply(scenes)
 
     learning_keys = set()
-    carrier = _carrier()
     dirty = False
-    for sc in scenes:
+    dirty_carriers = []
+    srcs = _sources(scenes)             # each scene's, then its collections'
+    _rt["cfgs"] = {src.name: src.joydriver for src in srcs}
+    for sc in srcs:
         sj = sc.joydriver
+        carrier = _carrier(sc)
         _migrate_step_limit(sj)
         _migrate_limits(sj)
         _migrate_bank_mutes(sj)
         _migrate_elem_banks(sj)
         _migrate_curves(sj)
-        min_change = sj.min_change
+        min_change = _dev(sc).min_change
         for i, sw in enumerate(sj.bank_switches):
             if sw.learning:
                 skey = ("sw:" + sc.name, str(i))
@@ -149,6 +160,8 @@ def _tick_impl():
                 continue          # inactive bank: hold the last value
             if _process(m, key, min_change, carrier):
                 dirty = True
+                if carrier not in dirty_carriers:
+                    dirty_carriers.append(carrier)
                 if _rt["stats"] is not None:
                     _rt["stats"]["writes"] += 1
     for k in [k for k in _rt["base"] if k not in learning_keys]:
@@ -163,7 +176,8 @@ def _tick_impl():
         method = scenes[0].joydriver.update_method
         if method != "REDRAW_ONLY":
             # Tag only the tiny carrier datablock so dependent drivers re-run.
-            carrier.update_tag()
+            for car in dirty_carriers or [_carrier()]:
+                car.update_tag()
             if any(sc.joydriver.force_update for sc in scenes):
                 for sc in scenes:
                     sc.update_tag()

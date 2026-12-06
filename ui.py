@@ -5,11 +5,12 @@ import math
 import sys
 import time
 
+import bpy
 from bpy.types import Panel, UIList
 
 from . import linuxinput, midiinput
 from .common import (_CARRIER_NAME, _bank_color, _bank_entry, _bank_name,
-                     _draw_all_row, _shown_bank,
+                     _cfg, _configured_collections, _draw_all_row, _scope, _shown_bank, _src,
                      _conflict, _driver_path, _eff_source, _guarded,
                      _is_trigger, _rest_mode,
                      _matches_filter, _mode_of, _out, _rt)
@@ -81,6 +82,26 @@ class JOYDRIVER_UL_banks(UIList):
         return flags, []
 
 
+class JOYDRIVER_UL_configs(UIList):
+    """The configurations: the scene's, then each collection that was given
+    one. The button on the right mutes that configuration's drivers."""
+
+    def draw_item(self, context, layout, data, item, icon, active_data,
+                  active_propname, index):
+        row = layout.row(align=True)
+        if item.is_scene:
+            cfg = data
+            row.label(text="Scene", icon="SCENE_DATA")
+        else:
+            coll = bpy.data.collections.get(item.name)
+            cfg = coll.joydriver if coll is not None else None
+            row.label(text=item.name, icon="OUTLINER_COLLECTION")
+        if cfg is not None:
+            row.prop(cfg, "drivers_muted", text="", emboss=False,
+                     icon="MUTE_IPO_ON" if cfg.drivers_muted
+                     else "MUTE_IPO_OFF")
+
+
 class JOYDRIVER_UL_mappings(UIList):
     @_guarded("the mapping list", ([], []))
     def filter_items(self, context, data, propname):
@@ -89,7 +110,7 @@ class JOYDRIVER_UL_mappings(UIList):
         from bpy.types import UI_UL_list
         items = getattr(data, propname)
         try:
-            f = context.scene.joydriver.device_filter
+            f = data.device_filter
         except Exception:  # noqa: BLE001
             f = "ALL"           # a stale dynamic-enum value reads as an error
         if f in ("", "ALL") and not self.filter_name:
@@ -106,7 +127,7 @@ class JOYDRIVER_UL_mappings(UIList):
     def draw_item(self, context, layout, data, item, icon, active_data,
                   active_propname, index):
         row = layout.row(align=True)
-        sj = context.scene.joydriver
+        sj = data
         row.active = (item.bank == 0 or not sj.active_bank
                       or item.bank == sj.active_bank)
         iid = _icon_id(item.icon_path)
@@ -148,7 +169,7 @@ class JOYDRIVER_UL_mappings(UIList):
                         if item.device2 != item.device else "",
                         _SRC_SHORT[item.src2], item.index2)
                 row.label(text=text)
-        row.label(text="%+.3f" % _out(item.id_data.name, item))
+        row.label(text="%+.3f" % _out(_scope(item.id_data), item))
         row.prop(item, "muted", text="", emboss=False,
                  icon="MUTE_IPO_ON" if item.muted else "MUTE_IPO_OFF")
 
@@ -333,21 +354,55 @@ def _draw_reservations(body, s):
         body.label(text="places (they are told apart by the order found).")
 
 
-def _draw_banks(layout, s):
+def _draw_banks(layout, s, ss=None, sc=None):
     """Bank selection with a mute toggle under each bank, Mute Inactive
     Banks, pickup and the bank switch buttons. A collapsible section drawn
     inside the main panel, directly above the mapping list."""
+    owner = (ss.config_source if ss is not None and ss.config_source
+             else "Scene")
     if hasattr(layout, "panel"):
         header, body = layout.panel("joydriver_banks", default_closed=True)
     else:                                       # very old Blender
         header, body = layout.row(), layout.box()
-    header.label(text="Banks" if s.bank_count < 2 else
-                 "Banks  (active: %s)" % _bank_name(s, s.active_bank),
+    e = _bank_entry(s, s.active_bank) if s.active_bank > 0 else None
+    bname = ("All banks" if s.active_bank <= 0 else
+             (e.name.strip() if e is not None and e.name.strip()
+              else "Bank %d" % s.active_bank))
+    header.label(text="Configurations and Banks  (%s: %s)" % (owner, bname),
                  icon="MOD_ARRAY")
     if body is None:
         return
     body.use_property_split = True
     body.use_property_decorate = False
+    if ss is not None:
+        if hasattr(body, "panel"):
+            h2, b2 = body.panel("joydriver_collections", default_closed=False)
+        else:
+            h2, b2 = body.row(), body.box()
+        h2.label(text="Collections", icon="OUTLINER_COLLECTION")
+        if b2 is not None:
+            row = b2.row()
+            row.template_list("JOYDRIVER_UL_configs", "", ss, "config_items",
+                              ss, "config_index", rows=3)
+            col = row.column(align=True)
+            col.operator("joydriver.config_add", text="", icon="ADD")
+            col.operator("joydriver.config_remove", text="", icon="REMOVE")
+            col.operator("joydriver.config_copy", text="", icon="DUPLICATE")
+            b2.prop(ss, "sync_outliner")
+            if ss.config_source:
+                b2.prop(s, "restrict_to_collection")
+            if _configured_collections(sc):
+                b2.prop(ss, "mute_other_configs",
+                        text="Mute all but the one chosen above")
+        if hasattr(body, "panel"):
+            h3, body = body.panel("joydriver_bank_list", default_closed=False)
+        else:
+            h3, body = body.row(), body.box()
+        h3.label(text="Banks")
+        if body is None:
+            return
+        body.use_property_split = True
+        body.use_property_decorate = False
     body.prop(s, "bank_count")
     _draw_all_row(body, s)
     body.template_list("JOYDRIVER_UL_banks", "", s, "bank_info", s,
@@ -389,7 +444,7 @@ def _draw_banks(layout, s):
         col.prop(sw, "button")
         col.prop(sw, "mode")
         if sw.mode in {"SELECT", "MOMENTARY"}:
-            col.prop(sw, "target")
+            col.prop(sw, "target_pick")
             _bank_hint(col, s, sw.target)
 
 
@@ -422,7 +477,9 @@ class JOYDRIVER_PT_main(Panel):
         layout.use_property_split = True
         layout.use_property_decorate = False
         sc = context.scene
-        s = sc.joydriver
+        ss = sc.joydriver               # devices, rate: shared by everything
+        src = _src(sc)
+        s = src.joydriver               # the configuration being edited
 
         if _conflict():
             box = layout.box()
@@ -449,6 +506,14 @@ class JOYDRIVER_PT_main(Panel):
 
         row = layout.row()
         row.operator("joydriver.view_open", icon="MONKEY")
+
+        # Which configuration the panels edit: the scene's, or a collection's.
+        if ss.config_source:
+            box = layout.box()
+            box.label(text="Editing the configuration of the collection "
+                           "'%s'" % ss.config_source, icon="OUTLINER_COLLECTION")
+            if s is ss or s.as_pointer() == ss.as_pointer():
+                box.label(text="That collection no longer has one", icon="ERROR")
 
         # Devices: a collapsible section, one line per controller with its
         # alias field beside the technical name.
@@ -480,7 +545,7 @@ class JOYDRIVER_PT_main(Panel):
             if midiinput.busy():
                 body.label(text="In use by another program: "
                            + ", ".join(midiinput.busy()), icon="INFO")
-            if s.use_midi and midiinput.error():
+            if ss.use_midi and midiinput.error():
                 body.label(text=midiinput.error(), icon="ERROR")
             for i, j in _rt["joys"].items():
                 try:
@@ -495,30 +560,31 @@ class JOYDRIVER_PT_main(Panel):
                     split.label(text="%d: %s  (%dA %dB %dH)" % (
                         i, j.get_name(), j.get_numaxes(),
                         j.get_numbuttons(), j.get_numhats()))
-                    nick = _find_nick(s, i)
+                    nick = _find_nick(ss, i)
                     if nick is not None:
                         split.prop(nick, "nick", text="",
                                    placeholder="Alias")
                 except Exception:  # noqa: BLE001
                     pass
-            if s.device_slots or _rt["joys"]:
-                _draw_reservations(body, s)
+            if ss.device_slots or _rt["joys"]:
+                _draw_reservations(body, ss)
             body.use_property_split = True
-            body.prop(s, "use_midi")
+            body.prop(ss, "use_midi")
             if _rt["joys"]:
-                body.prop(s, "name_format")
+                body.prop(ss, "name_format")
 
         col = layout.column()
-        col.prop(s, "rate")
-        col.prop(s, "min_change")
-        col.prop(s, "force_update")
+        col.prop(ss, "rate")
+        col.prop(ss, "min_change")
+        col.prop(ss, "force_update")
 
 
-        _draw_banks(layout, s)
+        _draw_banks(layout, s, ss, sc)
 
         # Mapping list
         if s.mappings:
             layout.prop(s, "device_filter")
+        layout.label(text="Mappings")
         row = layout.row()
         row.template_list("JOYDRIVER_UL_mappings", "", s, "mappings",
                           s, "active_index", rows=4)
@@ -539,7 +605,7 @@ class JOYDRIVER_PT_main(Panel):
             return
 
         m = s.mappings[min(s.active_index, len(s.mappings) - 1)]
-        key = (sc.name, m.name)
+        key = (src.name, m.name)
 
         box = layout.box()
         box.prop(m, "source")           # on top, right above Learn Input
@@ -566,7 +632,7 @@ class JOYDRIVER_PT_main(Panel):
             col.label(text="A: %s    B: %s" % (
                 "--" if va is None else "%+.3f" % va,
                 "--" if vb is None else "%+.3f" % vb))
-            col.label(text="Output: %+.4f" % _out(sc.name, m))
+            col.label(text="Output: %+.4f" % _out(src.name, m))
         else:
             row = box.row(align=True)
             if m.source == "BUTTON_PAIR":
@@ -587,7 +653,7 @@ class JOYDRIVER_PT_main(Panel):
             raw = _rt["raw"].get(key)
             col.label(text="Input: %s" % (
                 "--" if raw is None else "%+.3f" % raw))
-            outv = _out(sc.name, m)
+            outv = _out(src.name, m)
             if m.out_degrees:
                 col.label(text="Output: %+.4f rad (%+.2f\u00b0)"
                           % (outv, math.degrees(outv)))
@@ -624,7 +690,7 @@ class JOYDRIVER_PT_actions(Panel):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
 
         layout.operator("joydriver.key_driven", icon="KEY_HLT")
         layout.prop(s, "drivers_muted", toggle=True,
@@ -688,7 +754,7 @@ class JOYDRIVER_PT_actions(Panel):
                     col.prop(a, "rec_interval")
                     rec = _rt["rec"]
                     armed = (rec is not None and rec["idx"] == i
-                             and rec["scene"] == context.scene.name)
+                             and rec["scene"] == _src(context.scene).name)
                     op = col.operator(
                         "joydriver.record_toggle",
                         text="Recording (click to stop)" if armed
@@ -722,7 +788,7 @@ class JOYDRIVER_PT_profiles(Panel):
         layout = self.layout
         layout.use_property_split = True
         layout.use_property_decorate = False
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         col = layout.column()
         col.prop(s, "profile_device")
         row = col.row(align=True)

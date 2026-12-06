@@ -16,8 +16,9 @@ from bpy.props import (
 from bpy.types import Operator
 
 from . import midiinput
-from .common import (_carrier, _clear_learning, _driver_path, _rt, _redraw_ui,
-                     _shown_bank, _toggle_bank_mute)
+from .common import (_carrier, _cfg, _drive_allowed, _scope_key, _src_for_collection, _src_of, _clear_learning, _driver_path, _rt,
+                     _redraw_ui, _shown_bank, _src, _sync_config_list,
+                     _toggle_bank_mute)
 from .devices import (
     _init,
     _install_poll,
@@ -49,6 +50,7 @@ from .profiles import (
 from .processing import _return_origin
 from .props import _ACTION_KINDS
 from .drivers import (
+    _copy_config,
     _duplicate_mapping,
     _add_driver,
     _hovered_index,
@@ -172,13 +174,157 @@ class JOYDRIVER_OT_device_unreserve(Operator):
         return {"FINISHED"}
 
 
+def _collection_items(self, context):
+    """Collections of this scene that do not have a configuration yet."""
+    items = []
+    try:
+        for coll in context.scene.collection.children_recursive:
+            if not coll.joydriver.configured and getattr(
+                    coll, "library", None) is None:
+                items.append((coll.name, coll.name, ""))
+    except Exception:  # noqa: BLE001
+        pass
+    _coll_cache[:] = items or [("", "(none)", "")]
+    return _coll_cache
+
+
+_coll_cache = []
+
+
+class JOYDRIVER_OT_config_add(Operator):
+    bl_idname = "joydriver.config_add"
+    bl_label = "Add Collection Configuration"
+    bl_description = ("Give a collection a BlendJoy configuration of its "
+                      "own (mappings, banks, actions, controller view). It "
+                      "stays with the collection when it is appended or "
+                      "linked into another file")
+    bl_options = {"REGISTER", "UNDO"}
+
+    collection: EnumProperty(name="Collection", items=_collection_items)
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        coll = bpy.data.collections.get(self.collection)
+        if coll is None:
+            self.report({"WARNING"}, "No collection to configure")
+            return {"CANCELLED"}
+        if getattr(coll, "library", None) is not None:
+            self.report({"WARNING"}, "A linked collection cannot take a "
+                        "configuration; make it local first")
+            return {"CANCELLED"}
+        cfg = coll.joydriver
+        cfg.configured = True
+        _carrier(_src_for_collection(context.scene, coll))
+        ctx = context.scene.joydriver
+        ctx.config_source = coll.name
+        _sync_config_list(context.scene)
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_config_remove(Operator):
+    bl_idname = "joydriver.config_remove"
+    bl_label = "Remove Collection Configuration"
+    bl_description = ("Stop using this collection's own configuration. Its "
+                      "mappings are kept in the file, switched off, and come "
+                      "back if you add the configuration again")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene.joydriver.config_source)
+
+    def execute(self, context):
+        sj = context.scene.joydriver
+        coll = bpy.data.collections.get(sj.config_source)
+        if coll is not None:
+            coll.joydriver.configured = False
+        sj.config_source = ""
+        _sync_config_list(context.scene)
+        return {"FINISHED"}
+
+
+def _copy_target_items(self, context):
+    """Where the selected configuration can be copied to: the scene and
+    every local collection of it, except the one being copied."""
+    here = _src(context.scene).name
+    items = []
+    try:
+        if here != context.scene.name:
+            items.append(("S", "Scene", "The scene's configuration"))
+        for coll in context.scene.collection.children_recursive:
+            if getattr(coll, "library", None) is None and \
+                    _scope_key(coll) != here:
+                items.append(("C:" + coll.name, coll.name,
+                              "Configured now" if coll.joydriver.configured
+                              else "Has no configuration yet"))
+    except Exception:  # noqa: BLE001
+        pass
+    _copy_cache[:] = items or [("", "(none)", "")]
+    return _copy_cache
+
+
+_copy_cache = []
+
+
+class JOYDRIVER_OT_config_copy(Operator):
+    bl_idname = "joydriver.config_copy"
+    bl_label = "Copy Configuration"
+    bl_description = ("Copy the selected configuration (mappings, banks, "
+                      "bank switches, actions, controller view) onto "
+                      "another collection or the scene, replacing what it "
+                      "has. Drivers are not copied: the copies drive "
+                      "nothing until you point them at properties")
+    bl_options = {"REGISTER", "UNDO"}
+
+    target: EnumProperty(name="Copy To", items=_copy_target_items)
+    with_view: BoolProperty(
+        name="Controller View", default=True,
+        description="Also copy the controller view (tabs, pictures, "
+                    "elements)")
+
+    @classmethod
+    def poll(cls, context):
+        return len(_copy_target_items(None, context)) > 0 and \
+            _copy_cache[0][0] != ""
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        sc = context.scene
+        src = _src(sc).joydriver
+        if self.target == "S":
+            dst_src = _src_of(sc)
+            coll = None
+        else:
+            coll = bpy.data.collections.get(self.target[2:])
+            if coll is None:
+                self.report({"WARNING"}, "No such collection")
+                return {"CANCELLED"}
+            dst_src = _src_for_collection(sc, coll)
+        if dst_src.joydriver.as_pointer() == src.as_pointer():
+            self.report({"WARNING"}, "Pick a different target")
+            return {"CANCELLED"}
+        n = _copy_config(src, dst_src.joydriver, self.with_view)
+        if coll is not None:
+            coll.joydriver.configured = True
+            _carrier(dst_src)
+        _sync_config_list(sc)
+        _rt["force_dirty"] = True
+        self.report({"INFO"}, "Copied %d mapping(s) to %s" % (
+            n, "the scene" if coll is None else "'%s'" % coll.name))
+        return {"FINISHED"}
+
+
 class JOYDRIVER_OT_mapping_add(Operator):
     bl_idname = "joydriver.mapping_add"
     bl_label = "Add Mapping"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        _new_mapping(context.scene.joydriver)
+        _new_mapping(_cfg(context.scene))
         return {"FINISHED"}
 
 
@@ -191,10 +337,10 @@ class JOYDRIVER_OT_mapping_duplicate(Operator):
 
     @classmethod
     def poll(cls, context):
-        return len(context.scene.joydriver.mappings) > 0
+        return len(_cfg(context.scene).mappings) > 0
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         src = s.mappings[min(s.active_index, len(s.mappings) - 1)]
         _duplicate_mapping(s, src)
         return {"FINISHED"}
@@ -210,7 +356,7 @@ class JOYDRIVER_OT_bank_duplicate(Operator):
     bank: IntProperty(min=1, max=128, options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        new, n = _duplicate_bank(context.scene.joydriver, self.bank)
+        new, n = _duplicate_bank(_cfg(context.scene), self.bank)
         if not new:
             self.report({"WARNING"}, "All 16 banks are in use")
             return {"CANCELLED"}
@@ -225,10 +371,10 @@ class JOYDRIVER_OT_mapping_remove(Operator):
 
     @classmethod
     def poll(cls, context):
-        return len(context.scene.joydriver.mappings) > 0
+        return len(_cfg(context.scene).mappings) > 0
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         s.mappings.remove(s.active_index)
         s.active_index = max(0, min(s.active_index, len(s.mappings) - 1))
         return {"FINISHED"}
@@ -254,10 +400,10 @@ class JOYDRIVER_OT_mapping_move(Operator):
 
     @classmethod
     def poll(cls, context):
-        return len(context.scene.joydriver.mappings) > 1
+        return len(_cfg(context.scene).mappings) > 1
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         i = s.active_index
         j = {"TOP": 0, "UP": i - 1, "DOWN": i + 1,
              "BOTTOM": len(s.mappings) - 1}[self.direction]
@@ -284,20 +430,20 @@ class JOYDRIVER_OT_learn(Operator):
 
     @classmethod
     def poll(cls, context):
-        return len(context.scene.joydriver.mappings) > 0
+        return len(_cfg(context.scene).mappings) > 0
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         m = s.mappings[s.active_index]
         if self.second:
             was2 = m.learning2
             _clear_learning(s)
             m.learning2 = not was2
             if m.learning2:
-                s.enabled = True
+                context.scene.joydriver.enabled = True
             return {"FINISHED"}
         target = {"A": m.sub_a, "B": m.sub_b}.get(self.side, m)
-        pkey = (context.scene.name, getattr(m, "name", ""))
+        pkey = (_src(context.scene).name, getattr(m, "name", ""))
         if self.side == "P":
             _rt["pair_one"].add(pkey)
         else:
@@ -311,7 +457,7 @@ class JOYDRIVER_OT_learn(Operator):
         _clear_learning(s)
         target.learning = not was
         if target.learning:
-            s.enabled = True
+            context.scene.joydriver.enabled = True
         return {"FINISHED"}
 
 
@@ -322,7 +468,7 @@ class JOYDRIVER_OT_copy_path(Operator):
                       '(Prop: ID type Text, name "BlendJoy")')
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         if not s.mappings:
             return {"CANCELLED"}
         m = s.mappings[s.active_index]
@@ -350,8 +496,13 @@ class JOYDRIVER_OT_drive_property(Operator):
             return {"CANCELLED"}
         idb, path, prop = tgt
         index = _hovered_index(prop)   # must run while the button is active
-        sc = context.scene
+        sc = _src(context.scene)
         s = sc.joydriver
+        if not _drive_allowed(sc, idb):
+            self.report({"ERROR"}, "'%s' is not in the collection '%s' (or "
+                        "inside it); this configuration only drives its own "
+                        "collection" % (idb.name, sc.coll.name))
+            return {"CANCELLED"}
         named = s.mappings.get(self.mapping) if self.mapping else None
         if named is not None:                   # pasted from the view
             m = named
@@ -364,7 +515,7 @@ class JOYDRIVER_OT_drive_property(Operator):
         except Exception as e:  # noqa: BLE001
             self.report({"ERROR"}, "Could not add driver: %s" % e)
             return {"CANCELLED"}
-        s.enabled = True
+        context.scene.joydriver.enabled = True
         if self.use_new:
             m.learning = True
             _clear_learning(s)
@@ -384,7 +535,7 @@ class JOYDRIVER_OT_profile_save(Operator):
                       "to a profile file")
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         try:
             idx = int(s.profile_device)
         except ValueError:
@@ -424,7 +575,7 @@ class JOYDRIVER_OT_preset_save(Operator):
                       "replaced unless Overwrite is on")
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         try:
             idx = int(s.profile_device)
         except ValueError:
@@ -471,7 +622,7 @@ class JOYDRIVER_OT_preset_load(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         stem = s.preset_pick
         if not _pick_ok(stem):
             self.report({"ERROR"}, "No preset selected")
@@ -488,7 +639,7 @@ class JOYDRIVER_OT_preset_load(Operator):
         except Exception as e:  # noqa: BLE001
             self.report({"ERROR"}, "Could not load preset: %s" % e)
             return {"CANCELLED"}
-        s.enabled = True
+        context.scene.joydriver.enabled = True
         self.report({"INFO"}, "Loaded preset '%s': %d updated, %d new" % (
             data.get("label", stem), updated, created))
         return {"FINISHED"}
@@ -502,13 +653,13 @@ class JOYDRIVER_OT_preset_delete(Operator):
 
     @classmethod
     def poll(cls, context):
-        return _pick_ok(context.scene.joydriver.preset_pick)
+        return _pick_ok(_cfg(context.scene).preset_pick)
 
     def invoke(self, context, event):
         return context.window_manager.invoke_confirm(self, event)
 
     def execute(self, context):
-        stem = context.scene.joydriver.preset_pick
+        stem = _cfg(context.scene).preset_pick
         root = _store_root(True)
         try:
             os.remove(os.path.join(root, stem + ".json"))
@@ -530,7 +681,7 @@ class JOYDRIVER_OT_profile_load(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         stem = s.profile_pick
         if not _pick_ok(stem):
             self.report({"ERROR"}, "No profile selected")
@@ -548,7 +699,7 @@ class JOYDRIVER_OT_profile_load(Operator):
             self.report({"ERROR"}, "Could not load profile: %s" % e)
             return {"CANCELLED"}
 
-        s.enabled = True
+        context.scene.joydriver.enabled = True
         msg = "Loaded '%s': %d updated, %d new" % (
             data.get("label", stem), updated, created)
         if data.get("guid") and data["guid"] != _joy_info(idx)[1]:
@@ -566,13 +717,13 @@ class JOYDRIVER_OT_profile_delete(Operator):
 
     @classmethod
     def poll(cls, context):
-        return _pick_ok(context.scene.joydriver.profile_pick)
+        return _pick_ok(_cfg(context.scene).profile_pick)
 
     def invoke(self, context, event):
         return context.window_manager.invoke_confirm(self, event)
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         path = os.path.join(_profile_dir(), s.profile_pick + ".json")
         try:
             os.remove(path)
@@ -595,10 +746,10 @@ class JOYDRIVER_OT_profile_set_auto(Operator):
 
     @classmethod
     def poll(cls, context):
-        return _pick_ok(context.scene.joydriver.profile_pick)
+        return _pick_ok(_cfg(context.scene).profile_pick)
 
     def execute(self, context):
-        stem = context.scene.joydriver.profile_pick
+        stem = _cfg(context.scene).profile_pick
         data = next((d for st, d in _read_profiles() if st == stem), None)
         guid = data.get("guid") if data else None
         if not guid:
@@ -632,7 +783,7 @@ class JOYDRIVER_OT_bank_set(Operator):
     bank: IntProperty(default=1, min=0, options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        _set_bank(context.scene, self.bank)
+        _set_bank(_src(context.scene), self.bank)
         return {"FINISHED"}
 
 
@@ -643,13 +794,13 @@ class JOYDRIVER_OT_bank_switch_add(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         sw = s.bank_switches.add()
         sw.target = _shown_bank(s)
         for other in s.bank_switches:
             other.learning = False
         sw.learning = True
-        s.enabled = True
+        context.scene.joydriver.enabled = True
         return {"FINISHED"}
 
 
@@ -661,7 +812,7 @@ class JOYDRIVER_OT_bank_switch_remove(Operator):
     index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        sc = context.scene
+        sc = _src(context.scene)
         s = sc.joydriver
         if 0 <= self.index < len(s.bank_switches):
             s.bank_switches.remove(self.index)
@@ -680,7 +831,7 @@ class JOYDRIVER_OT_bank_switch_learn(Operator):
     index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         if not 0 <= self.index < len(s.bank_switches):
             return {"CANCELLED"}
         sw = s.bank_switches[self.index]
@@ -690,7 +841,7 @@ class JOYDRIVER_OT_bank_switch_learn(Operator):
         _clear_learning(s)
         sw.learning = not was
         if sw.learning:
-            s.enabled = True
+            context.scene.joydriver.enabled = True
         return {"FINISHED"}
 
 
@@ -704,7 +855,7 @@ class JOYDRIVER_OT_action_add(Operator):
     frames: IntProperty(default=10, options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         a = s.actions.add()
         a.kind = self.kind
         a.frames = self.frames
@@ -712,7 +863,7 @@ class JOYDRIVER_OT_action_add(Operator):
         for other in s.actions:
             other.learning = False
         a.learning = True
-        s.enabled = True
+        context.scene.joydriver.enabled = True
         return {"FINISHED"}
 
 
@@ -724,7 +875,7 @@ class JOYDRIVER_OT_action_remove(Operator):
     index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        sc = context.scene
+        sc = _src(context.scene)
         if 0 <= self.index < len(sc.joydriver.actions):
             sc.joydriver.actions.remove(self.index)
         for table in (_rt["act_last"], _rt["act_next"], _rt["act_press"]):
@@ -742,7 +893,7 @@ class JOYDRIVER_OT_action_learn(Operator):
     index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         if not 0 <= self.index < len(s.actions):
             return {"CANCELLED"}
         a = s.actions[self.index]
@@ -752,7 +903,7 @@ class JOYDRIVER_OT_action_learn(Operator):
         _clear_learning(s)
         a.learning = not was
         if a.learning:
-            s.enabled = True
+            context.scene.joydriver.enabled = True
         return {"FINISHED"}
 
 
@@ -765,7 +916,7 @@ class JOYDRIVER_OT_record_toggle(Operator):
     index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        _rec_toggle(context.scene, self.index)
+        _rec_toggle(_src(context.scene), self.index)
         return {"FINISHED"}
 
 
@@ -777,7 +928,7 @@ class JOYDRIVER_OT_bank_mute(Operator):
     bank: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        s = context.scene.joydriver
+        s = _cfg(context.scene)
         _toggle_bank_mute(s, self.bank)
         return {"FINISHED"}
 
@@ -792,7 +943,7 @@ class JOYDRIVER_OT_return_origin(Operator):
     side: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
-        sc = context.scene
+        sc = _src(context.scene)
         s = sc.joydriver
         if not s.mappings:
             return {"CANCELLED"}
@@ -814,7 +965,7 @@ class JOYDRIVER_OT_key_driven(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        keyed, failed = _key_driven(context.scene)
+        keyed, failed = _key_driven(_src(context.scene))
         self.report({"WARNING" if failed or not keyed else "INFO"},
                     _rt["act_msg"])
         return {"FINISHED"} if keyed else {"CANCELLED"}
@@ -841,7 +992,7 @@ def _context_menu(self, context):
     op = layout.operator(JOYDRIVER_OT_drive_property.bl_idname,
                          text="Drive with New Joystick Input", icon="DRIVER")
     op.use_new = True
-    s = context.scene.joydriver
+    s = _cfg(context.scene)
     copied = _rt.get("copied_driver", "")
     if copied and s.mappings.get(copied) is not None:
         op = layout.operator(JOYDRIVER_OT_drive_property.bl_idname,

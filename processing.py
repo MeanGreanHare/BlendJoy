@@ -80,8 +80,8 @@ def _mapping_norm(scene_name, name, self_name, carrier):
     Returns 1.0 when no mapping is chosen or it cannot be found."""
     if not name or name == self_name:
         return 1.0
-    sc = bpy.data.scenes.get(scene_name)
-    other = sc.joydriver.mappings.get(name) if sc is not None else None
+    cfg = _rt["cfgs"].get(scene_name)
+    other = cfg.mappings.get(name) if cfg is not None else None
     if other is None:
         return 1.0
     val = _rt["out"].get((scene_name, name))

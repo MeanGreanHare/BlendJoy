@@ -9,7 +9,7 @@ import time
 
 import bpy
 
-from .common import _pad_items, _redraw_ui, _rt
+from .common import _pad_items, _redraw_ui, _rt, _scope
 from .drivers import _new_mapping
 
 
@@ -594,7 +594,7 @@ def _apply_profile(s, stem, idx, preset=False):
         except (TypeError, ValueError):
             pass
         _rt["sw_last"] = {k: v for k, v in _rt["sw_last"].items()
-                          if k[0] != s.id_data.name}
+                          if k[0] != _scope(s.id_data)}
     if "actions" in data:
         for k in range(len(s.actions) - 1, -1, -1):
             if s.actions[k].device == idx:

@@ -51,6 +51,7 @@ from .devices import _shutdown
 from .icons import register_icons, unregister_icons
 from .props import (
     JOYDRIVER_Action,
+    JOYDRIVER_ConfigItem,
     JOYDRIVER_Bank,
     JOYDRIVER_BankSwitch,
     JOYDRIVER_DeviceSlot,
@@ -73,6 +74,9 @@ from .operators import (
     JOYDRIVER_OT_bank_set,
     JOYDRIVER_OT_bank_switch_add,
     JOYDRIVER_OT_bank_switch_learn,
+    JOYDRIVER_OT_config_add,
+    JOYDRIVER_OT_config_remove,
+    JOYDRIVER_OT_config_copy,
     JOYDRIVER_OT_bank_switch_remove,
     JOYDRIVER_OT_copy_path,
     JOYDRIVER_OT_drive_property,
@@ -105,6 +109,7 @@ from .ui import (
     JOYDRIVER_PT_monitor,
     JOYDRIVER_PT_profiles,
     JOYDRIVER_UL_banks,
+    JOYDRIVER_UL_configs,
     JOYDRIVER_UL_mappings,
 )
 from .visual import _visual_classes, register_visual, unregister_visual
@@ -123,6 +128,7 @@ _classes = (
     JOYDRIVER_VPoint,
     JOYDRIVER_VElem,
     JOYDRIVER_VTab,
+    JOYDRIVER_ConfigItem,
     JOYDRIVER_Action,
     JOYDRIVER_Nick,
     JOYDRIVER_DeviceSlot,
@@ -151,15 +157,19 @@ _classes = (
     JOYDRIVER_OT_bank_mute,
     JOYDRIVER_OT_return_origin,
     JOYDRIVER_OT_bank_set,
+    JOYDRIVER_OT_config_add,
+    JOYDRIVER_OT_config_remove,
     JOYDRIVER_OT_bank_switch_add,
     JOYDRIVER_OT_bank_switch_remove,
     JOYDRIVER_OT_bank_switch_learn,
     JOYDRIVER_OT_action_add,
     JOYDRIVER_OT_action_remove,
     JOYDRIVER_OT_action_learn,
+    JOYDRIVER_OT_config_copy,
     JOYDRIVER_OT_key_driven,
     JOYDRIVER_OT_record_toggle,
     JOYDRIVER_UL_banks,
+    JOYDRIVER_UL_configs,
     JOYDRIVER_UL_mappings,
     JOYDRIVER_PT_main,
     JOYDRIVER_PT_actions,
@@ -212,6 +222,8 @@ def register():
         unregister_icons()
         raise
     bpy.types.Scene.joydriver = PointerProperty(type=JOYDRIVER_Settings)
+    bpy.types.Collection.joydriver = PointerProperty(
+        type=JOYDRIVER_Settings)
     register_visual()
     bpy.types.UI_MT_button_context_menu.append(_context_menu)
     if _on_load not in bpy.app.handlers.load_post:
@@ -238,6 +250,7 @@ def unregister():
         except Exception:  # noqa: BLE001
             pass
     unregister_visual()
+    del bpy.types.Collection.joydriver
     del bpy.types.Scene.joydriver
     for c in reversed(_classes):
         bpy.utils.unregister_class(c)

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """BlendJoy: property groups and their update callbacks."""
 
+import bpy
 from bpy.props import (
     BoolProperty,
     CollectionProperty,
@@ -15,10 +16,13 @@ from bpy.types import PropertyGroup
 
 from .common import (
     _carrier,
+    _select_in_outliner,
+    _sources,
     _default_range,
     _bank_name,
     _eff_source,
     _rewrite_driver_paths,
+    _src_of,
     _rt,
 )
 from .common import _guarded, _mapping_devices, _pad_items
@@ -38,7 +42,7 @@ def _name_update(self, context):
     global _renaming
     if _renaming:
         return
-    sc = self.id_data
+    sc = _src_of(self.id_data)
     new = self.name.replace('"', "").replace("'", "").strip() or "Input"
     me = self.as_pointer()
     others = {m.name for m in sc.joydriver.mappings if m.as_pointer() != me}
@@ -54,7 +58,7 @@ def _name_update(self, context):
         _renaming = False
     old = self.prev_name
     if old and old != new:
-        carrier = _carrier()
+        carrier = _carrier(sc)
         if old in carrier:
             carrier[new] = carrier[old]
             del carrier[old]
@@ -134,7 +138,14 @@ def _bank_set(self, value):
 def _mutes_update(self, context):
     """Re-apply every mute switch (all, per mapping, per bank) to the
     BlendJoy drivers so keyframes can play back where a driver is muted."""
-    _apply_mutes(context.scene)
+    _apply_mutes(_src_of(self.id_data))
+
+
+def _mute_cfgs_update(self, context):
+    """The scene's choice of which configuration stays live changed."""
+    sc = self.id_data
+    for src in _sources([sc]):
+        _apply_mutes(src)
 
 
 def _source_items(multi):
@@ -520,6 +531,24 @@ _ACTION_INPUTS = [
 ]
 
 
+def _config_index_update(self, context):
+    """Clicking a row of the configuration list chooses what the panels edit."""
+    if _rt.get("cfg_sync"):
+        return
+    if 0 <= self.config_index < len(self.config_items):
+        it = self.config_items[self.config_index]
+        self.config_source = "" if it.is_scene else it.name
+        if getattr(self, "sync_outliner", False):
+            _select_in_outliner(self.id_data, self.config_source)
+
+
+class JOYDRIVER_ConfigItem(PropertyGroup):
+    """One row of the configuration list: the scene, or a collection that
+    has been given a configuration."""
+    name: StringProperty()
+    is_scene: BoolProperty(default=False)
+
+
 class JOYDRIVER_Action(PropertyGroup):
     kind: EnumProperty(name="Action", items=_ACTION_KINDS, default="KEY")
     device: IntProperty(name="Device", min=1, default=1)
@@ -562,16 +591,84 @@ class JOYDRIVER_Action(PropertyGroup):
     learning: BoolProperty(name="Learning", default=False)
 
 
+_tgt_cache = []
+
+
+def _target_items(self, context):
+    """The banks of the owning configuration, for the Target Bank menu."""
+    items = []
+    try:
+        s = self.id_data.joydriver
+        top = max(s.bank_count, self.target)
+        for b in range(1, top + 1):
+            items.append((str(b), _bank_name(s, b), "", b))
+    except Exception:  # noqa: BLE001
+        items = [(str(self.target), "Bank %d" % self.target, "", self.target)]
+    _tgt_cache[:] = items
+    return _tgt_cache
+
+
+def _target_get(self):
+    return self.target
+
+
+def _target_set(self, value):
+    self.target = value
+
+
 class JOYDRIVER_BankSwitch(PropertyGroup):
     device: IntProperty(name="Device", min=1, default=1)
     button: IntProperty(name="Button", min=1, default=1)
     mode: EnumProperty(name="Mode", items=_BANK_MODES, default="SELECT")
     target: IntProperty(name="Target Bank", min=1, max=128, default=2)
+    target_pick: EnumProperty(
+        name="Target Bank", items=_target_items, get=_target_get,
+        set=_target_set,
+        description="The bank this button switches to")
     learning: BoolProperty(name="Learning", default=False)
     alias: StringProperty(
         name="Button Alias", default="",
         description="A name for this button (the label on the controller, "
                     "say). It is shown in the Banks list")
+
+
+def _cfg_items(self, context):
+    """The configurations to choose from: the scene's and the collections
+    that have one."""
+    from .common import _configured_collections
+    items = [("S", "Scene", "The configuration of the scene itself",
+              "SCENE_DATA", 0)]
+    try:
+        for k, coll in enumerate(_configured_collections(context.scene)):
+            items.append(("C:" + coll.name, coll.name,
+                          "The configuration of this collection",
+                          "OUTLINER_COLLECTION", k + 1))
+    except Exception:  # noqa: BLE001
+        pass
+    cur = getattr(self, "config_source", "")
+    if cur and not any(it[0] == "C:" + cur for it in items):
+        items.append(("C:" + cur, cur, "The configuration of this collection",
+                      "OUTLINER_COLLECTION", len(items)))
+    _cfg_cache[:] = items
+    return items
+
+
+_cfg_cache = []
+
+
+def _cfg_get(self):
+    _cfg_items(self, bpy.context)
+    name = self.config_source
+    for k, it in enumerate(_cfg_cache):
+        if name and it[0] == "C:" + name:
+            return k
+    return 0
+
+
+def _cfg_set(self, value):
+    if 0 <= value < len(_cfg_cache):
+        ident = _cfg_cache[value][0]
+        self.config_source = "" if ident == "S" else ident[2:]
 
 
 def _bank_list_update(self):
@@ -580,7 +677,7 @@ def _bank_list_update(self):
     n = self.bank_list_index + 1
     if n != self.active_bank and n <= max(1, self.bank_count):
         from .banks import _set_bank
-        _set_bank(self.id_data, n)
+        _set_bank(_src_of(self.id_data), n)
 
 
 def _bank_count_update(self, context):
@@ -1034,6 +1131,44 @@ class JOYDRIVER_Settings(PropertyGroup):
         name="Lock All", default=False,
         description="Lock the elements of bank All in the controller view")
     curve_mig: BoolProperty(default=False, options={"HIDDEN"})
+    configured: BoolProperty(
+        name="Own Configuration", default=False,
+        description="This collection has a BlendJoy configuration of its own "
+                    "(mappings, banks, actions and controller view)")
+    carrier: PointerProperty(
+        type=getattr(bpy.types, "Text", None),
+        description="Where this collection's drivers read their values; "
+                    "it travels with the collection")
+    config_items: CollectionProperty(type=JOYDRIVER_ConfigItem)
+    config_index: IntProperty(default=0, min=0, options={"HIDDEN"},
+                              update=_config_index_update)
+    restrict_to_collection: BoolProperty(
+        name="Only Drive Its Own Collection", default=False,
+        description="Refuse to drive properties of objects outside this "
+                    "collection (nested collections and their contents "
+                    "count as inside)")
+    sync_outliner: BoolProperty(
+        name="Follow Outliner Selection", default=False,
+        update=lambda self, ctx: _rt["ol_last"].pop(self.id_data.name, None),
+        description="Switch to the configuration of the collection you "
+                    "select in the Outliner, or of the collection that "
+                    "holds the object you select. Only collections in the "
+                    "list are followed")
+    mute_other_configs: BoolProperty(
+        name="Mute Other Configurations", default=False,
+        update=lambda self, ctx: _mute_cfgs_update(self, ctx),
+        description="Mute the drivers of every configuration except the one "
+                    "chosen above (the scene's or a collection's), so only "
+                    "that one stays live")
+    config_source: StringProperty(
+        update=lambda self, ctx: _mute_cfgs_update(self, ctx),
+        options={"HIDDEN"},
+        description="The collection whose configuration the panels show "
+                    "(empty: the scene's)")
+    config_pick: EnumProperty(
+        name="Configuration", items=_cfg_items, get=_cfg_get, set=_cfg_set,
+        description="Which configuration the panels edit: the scene's or "
+                    "that of a collection")
     elem_bank_mig: BoolProperty(default=False, options={"HIDDEN"})
     bank_list_index: IntProperty(default=0, min=0, options={"HIDDEN"},
                                  update=lambda self, ctx: _bank_list_update(self))
