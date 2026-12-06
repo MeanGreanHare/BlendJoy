@@ -119,6 +119,8 @@ _rt = {
     "learn_pend": {},    # (scene, mapping) -> a button press waiting for an axis
     "last_redraw": 0.0,
     "pending": [],       # newly connected (index, guid) awaiting auto-load
+    "slots": [],         # reserved device numbers of the active scene
+    "ids": {},           # number -> what the last scan knew of that device
     "seen": set(),       # (index, guid) pairs present at last scan
     "need_scan": True,   # force a rescan on the next tick
     "auto_msg": "",      # last auto-load message for the UI
@@ -133,7 +135,7 @@ _rt = {
     "wave": {},          # (scene, mapping) -> wave generator state
     "ramp": {},          # (scene, mapping) -> timed transition state
     "pair_one": set(),   # (scene, mapping) -> Learn only the pair's first button
-    "conflict": False,   # the separate BlendJoyVisual add-on is enabled too
+    "conflict": False,   # the old BlendJoyVisual or BlendJoyMIDI add-on is enabled too
     "conflict_t": -10.0,
 }
 
@@ -251,9 +253,9 @@ def _mute_for(s, m):
         return True
     b = m.bank
     if b > 0:
-        if s.muted_banks & (1 << (b - 1)):
+        if _bank_muted(s, b):
             return True
-        if s.mute_inactive_banks and b != s.active_bank:
+        if s.mute_inactive_banks and s.active_bank and b != s.active_bank:
             return True
     return False
 
@@ -339,6 +341,32 @@ def _mode_of(m):
     return {"RATE": "RATE", "INCREMENT": "STEP", "STEP": "STEP"}.get(mode)
 
 
+_REST_MODES = ("MOMENTARY", "PULSE", "TOGGLE")
+
+
+def _rest_mode(m):
+    """True for a button in Hold, Momentary or Toggle: its off value is
+    Output Rest, and Output Min is not used."""
+    return _eff_source(m) == "BUTTON" and getattr(m, "button_mode", "") in _REST_MODES
+
+
+def _low(m):
+    """The output value at the bottom of the input's travel: Output Rest for
+    Hold / Momentary / Toggle buttons, else Output Min."""
+    return m.out_rest if _rest_mode(m) else m.out_min
+
+
+def _bounds(m, k=1.0):
+    """(low, high) limits of the output in driver units for Speed and
+    Increment. A side whose lock is open is None (no limit). The two fields
+    are put in order first, each keeping its own lock."""
+    a = (m.out_min * k, not m.uncap_min)
+    b = (m.out_max * k, not m.uncap_max)
+    if a[0] > b[0]:
+        a, b = b, a
+    return (a[0] if a[1] else None, b[0] if b[1] else None)
+
+
 def _out_scale(m):
     """Multiplier from the Output Min/Max units to the value drivers get.
     Blender rotations are radians, so degrees are converted on output."""
@@ -351,13 +379,14 @@ def _default_range(source, degrees):
 
 
 # --------------------------------------------------------------------------
-# The separate BlendJoyVisual add-on
+# The other BlendJoy add-ons
 # --------------------------------------------------------------------------
 
 def _conflict():
-    """True when the separate BlendJoyVisual add-on (which this version
-    replaces) is enabled at the same time. Both use the same data and class
-    names, so only one should run. Checked at most every 3 seconds."""
+    """True when the separate BlendJoyVisual or BlendJoyMIDI add-on (which
+    this version replaces) is enabled at the same time. They use the same
+    data and class names, so only one should run. Checked at most every
+    3 seconds."""
     now = time.monotonic()
     if now - _rt["conflict_t"] < 3.0:
         return _rt["conflict"]
@@ -367,7 +396,7 @@ def _conflict():
     except Exception:  # noqa: BLE001
         names = []
     mine = (__package__ or "").rsplit(".", 1)[-1]
-    _rt["conflict"] = any(n.rsplit(".", 1)[-1] == "blendjoyvisual"
+    _rt["conflict"] = any(n.rsplit(".", 1)[-1] in ("blendjoyvisual", "blendjoymidi")
                           for n in names if n.rsplit(".", 1)[-1] != mine)
     return _rt["conflict"]
 
@@ -376,7 +405,7 @@ def _conflict():
 # Bank names and colours
 # --------------------------------------------------------------------------
 
-MAX_BANKS = 16
+MAX_BANKS = 128
 
 # Default bank colours (sRGB, as shown in the colour swatches).
 _BANK_COLORS = (
@@ -389,10 +418,40 @@ _BANK_COLORS = (
 )
 
 
+class _AllEntry:
+    """Bank 0, "All": not stored in the bank list, but it has a label and a
+    picture of its own (kept in the settings), so it can be edited and drawn
+    like the other banks."""
+
+    name = "All"
+    muted = False
+    color = (0.6, 0.6, 0.62)
+
+    def __init__(self, s):
+        object.__setattr__(self, "_s", s)
+
+    @property
+    def label(self):
+        return self._s.bank_all_label
+
+    @property
+    def icon(self):
+        return self._s.bank_all_icon
+
+    def __setattr__(self, key, value):
+        if key == "label":
+            self._s.bank_all_label = value
+        elif key == "icon":
+            self._s.bank_all_icon = value
+
+
 def _bank_entry(s, n):
-    """The name/colour entry of bank `n` (1-based), or None while it has not
-    been created yet (the poll timer creates them; drawing must not)."""
+    """The name/colour entry of bank `n` (1-based; 0 is "All"), or None while
+    it has not been created yet (the poll timer creates them; drawing must
+    not)."""
     try:
+        if n == 0:
+            return _AllEntry(s)
         if 1 <= n <= len(s.bank_info):
             return s.bank_info[n - 1]
     except Exception:  # noqa: BLE001
@@ -400,15 +459,83 @@ def _bank_entry(s, n):
     return None
 
 
+def _owner_suffix(s):
+    """" (Collection name)" for the banks of a collection's own
+    configuration, so they are told apart from the scene's banks."""
+    try:
+        owner = s.id_data
+        if owner is not None and owner.rna_type.identifier == "Collection":
+            return " (%s)" % owner.name
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def _bank_name(s, n, short=False):
-    """A bank's name. An unnamed bank is "Bank 3", or "B3" when `short`."""
+    """A bank's name. An unnamed bank is "Bank 3", or "B3" when `short`.
+    A collection's banks carry the collection's name."""
     if n <= 0:
         return "All banks"
     e = _bank_entry(s, n)
     name = e.name.strip() if e is not None else ""
-    if name:
-        return name
-    return ("B%d" if short else "Bank %d") % n
+    if not name:
+        name = ("B%d" if short else "Bank %d") % n
+    return name + _owner_suffix(s)
+
+
+def _shown_bank(s):
+    """The bank whose settings are shown: the active one, or the one
+    selected in the Banks list while All is active."""
+    if s.active_bank:
+        return s.active_bank
+    return min(max(1, s.bank_list_index + 1), max(1, s.bank_count))
+
+
+def _bank_locked(s, n):
+    """True when the elements of bank `n` (0 is All) are locked against
+    editing in the controller view."""
+    try:
+        if n == 0:
+            return bool(s.bank_all_lock)
+        e = _bank_entry(s, n)
+        return bool(e is not None and e.lock)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _draw_all_row(layout, s):
+    """The All row above a bank list: the dot makes every mapping active."""
+    row = layout.row(align=True)
+    row.label(text="All")
+    on = s.active_bank == 0
+    row.operator("joydriver.bank_set", text="", depress=on,
+                 icon="RADIOBUT_ON" if on else "RADIOBUT_OFF").bank = 0
+    row.prop(s, "bank_all_lock", text="", emboss=False,
+             icon="LOCKED" if s.bank_all_lock else "UNLOCKED")
+
+
+def _bank_label(s, n):
+    """What a bank's tab shows in the controller view: its Label, else its
+    name."""
+    e = _bank_entry(s, n)
+    text = e.label.strip() if e is not None else ""
+    return text or ("All" if n == 0 else _bank_name(s, n))
+
+
+def _bank_muted(s, n):
+    """Whether bank `n` has its drivers muted."""
+    e = _bank_entry(s, n)
+    return bool(e is not None and e.muted)
+
+
+def _toggle_bank_mute(s, n):
+    """Flip a bank's mute. Creates the bank's entry when it is missing
+    (only call this from an operator or the poll timer)."""
+    n = max(1, int(n))
+    while len(s.bank_info) < n:
+        s.bank_info.add()
+    s.bank_info[n - 1].muted = not s.bank_info[n - 1].muted
+    return s.bank_info[n - 1].muted
 
 
 def _bank_color(s, n):

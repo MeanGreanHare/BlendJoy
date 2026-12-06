@@ -16,11 +16,14 @@ def _new_mapping(settings, base="Input"):
     m = settings.mappings.add()
     m.name = base or "Input"
     m.prev_name = m.name
+    for inp in (m, m.sub_a, m.sub_b):
+        inp.step_mig = True         # new inputs use Output Min/Max, not Limit
+        inp.rest_mig = True         # and have an Output Rest of their own
     settings.active_index = len(settings.mappings) - 1
     return m
 
 
-_SKIP_COPY = {"rna_type", "name", "prev_name", "learning", "learning2"}
+_SKIP_COPY = {"rna_type", "name", "prev_name", "learning", "learning2", "bank_pick"}
 
 
 def _copy_props(src, dst):

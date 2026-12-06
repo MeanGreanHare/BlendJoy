@@ -118,8 +118,14 @@ def _one_label(s, dev, kind, n, fmt, with_device=True):
     tag = _KIND_TAG.get(kind, "")
     if kind == "WAVE":
         return "Wave"
+    j = _rt["joys"].get(dev)
+    if hasattr(j, "input_label") and kind in ("AXIS", "BUTTON"):
+        try:
+            tag, n = "", j.input_label(kind, n - 1)     # e.g. Ch1CC7
+        except Exception:  # noqa: BLE001
+            pass
     if not with_device:
-        return "%s%d" % (tag, n)
+        return "%s%s" % (tag, n)
     try:
         out = fmt.format(device=_nick_for(s, dev), dev=dev, kind=tag, n=n)
     except (KeyError, IndexError, ValueError):

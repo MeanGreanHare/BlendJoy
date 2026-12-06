@@ -12,6 +12,7 @@ Modules, lowest layer first:
     icons       custom list icons (PNG, and SVG via a converter)
     visimages   pictures for the controller view (PNG, JPG, SVG)
     linuxinput  Wii Remote parts read directly through Linux evdev
+    midiinput   MIDI input ports presented as devices
     drivers     driver creation helpers
     profiles    controller profiles (JSON files)
     devices     pygame / SDL device handling and input learning
@@ -32,7 +33,7 @@ import sys
 
 # Blender keeps submodules cached when an extension is disabled and enabled
 # again, so reload them (lowest layer first) to pick up code changes.
-_SUBMODULES = ("common", "icons", "visimages", "linuxinput", "drivers", "profiles", "nicknames", "devices",
+_SUBMODULES = ("common", "icons", "visimages", "linuxinput", "midiinput", "drivers", "profiles", "nicknames", "devices",
                "processing",
                "banks", "keying", "migrations", "props", "visual", "tick",
                "operators", "ui")
@@ -52,12 +53,14 @@ from .props import (
     JOYDRIVER_Action,
     JOYDRIVER_Bank,
     JOYDRIVER_BankSwitch,
+    JOYDRIVER_DeviceSlot,
     JOYDRIVER_Mapping,
     JOYDRIVER_Nick,
     JOYDRIVER_Settings,
     JOYDRIVER_SubInput,
     JOYDRIVER_VElem,
     JOYDRIVER_VLayer,
+    JOYDRIVER_VPoint,
     JOYDRIVER_VTab,
 )
 from .tick import _draw_handles, _tick, _vp_draw_cb
@@ -91,6 +94,9 @@ from .operators import (
     JOYDRIVER_OT_profile_set_auto,
     JOYDRIVER_OT_record_toggle,
     JOYDRIVER_OT_rescan,
+    JOYDRIVER_OT_device_reserve,
+    JOYDRIVER_OT_device_reserve_all,
+    JOYDRIVER_OT_device_unreserve,
     _context_menu,
 )
 from .ui import (
@@ -98,6 +104,7 @@ from .ui import (
     JOYDRIVER_PT_main,
     JOYDRIVER_PT_monitor,
     JOYDRIVER_PT_profiles,
+    JOYDRIVER_UL_banks,
     JOYDRIVER_UL_mappings,
 )
 from .visual import _visual_classes, register_visual, unregister_visual
@@ -113,13 +120,18 @@ _classes = (
     JOYDRIVER_BankSwitch,
     JOYDRIVER_Bank,
     JOYDRIVER_VLayer,
+    JOYDRIVER_VPoint,
     JOYDRIVER_VElem,
     JOYDRIVER_VTab,
     JOYDRIVER_Action,
     JOYDRIVER_Nick,
+    JOYDRIVER_DeviceSlot,
     JOYDRIVER_Settings,
     JOYDRIVER_OT_install_pygame,
     JOYDRIVER_OT_rescan,
+    JOYDRIVER_OT_device_reserve,
+    JOYDRIVER_OT_device_reserve_all,
+    JOYDRIVER_OT_device_unreserve,
     JOYDRIVER_OT_mapping_add,
     JOYDRIVER_OT_mapping_duplicate,
     JOYDRIVER_OT_bank_duplicate,
@@ -147,6 +159,7 @@ _classes = (
     JOYDRIVER_OT_action_learn,
     JOYDRIVER_OT_key_driven,
     JOYDRIVER_OT_record_toggle,
+    JOYDRIVER_UL_banks,
     JOYDRIVER_UL_mappings,
     JOYDRIVER_PT_main,
     JOYDRIVER_PT_actions,

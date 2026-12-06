@@ -7,10 +7,11 @@ import time
 
 from bpy.types import Panel, UIList
 
-from . import linuxinput
+from . import linuxinput, midiinput
 from .common import (_CARRIER_NAME, _bank_color, _bank_entry, _bank_name,
+                     _draw_all_row, _shown_bank,
                      _conflict, _driver_path, _eff_source, _guarded,
-                     _is_trigger,
+                     _is_trigger, _rest_mode,
                      _matches_filter, _mode_of, _out, _rt)
 from .icons import _icon_error, _icon_id
 from .nicknames import _find_nick, _nick_for
@@ -39,6 +40,47 @@ def _bank_hint(col, s, n):
     col.label(text="= " + _bank_name(s, n))
 
 
+class JOYDRIVER_UL_banks(UIList):
+    """The banks: colour, name, the dot that selects it, mute and duplicate.
+    Drag the handle under the list to make it taller or shorter."""
+
+    def draw_item(self, context, layout, data, item, icon, active_data,
+                  active_propname, index):
+        b = index + 1
+        row = layout.row(align=True)
+        sw = row.row(align=True)
+        sw.scale_x = 0.5
+        sw.prop(item, "color", text="")
+        row.prop(item, "name", text="", emboss=False,
+                 placeholder=_bank_name(data, b))
+        on = b == data.active_bank
+        sw = next((x for x in data.bank_switches
+                   if x.mode in {"SELECT", "MOMENTARY"} and x.target == b),
+                  None)
+        al = row.row(align=True)
+        al.scale_x = 0.8
+        if sw is not None:
+            al.prop(sw, "alias", text="", emboss=False,
+                    placeholder="Dev%d  Button %d" % (sw.device, sw.button))
+        else:
+            al.label(text="")
+        row.operator("joydriver.bank_set", text="", depress=on,
+                     icon="RADIOBUT_ON" if on else "RADIOBUT_OFF").bank = b
+        row.operator("joydriver.bank_mute", text="", depress=item.muted,
+                     icon="MUTE_IPO_ON" if item.muted else "MUTE_IPO_OFF"
+                     ).bank = b
+        row.prop(item, "lock", text="", emboss=False,
+                 icon="LOCKED" if item.lock else "UNLOCKED")
+        row.operator("joydriver.bank_duplicate", text="",
+                     icon="DUPLICATE").bank = b
+
+    def filter_items(self, context, data, propname):
+        n = len(getattr(data, propname))
+        keep = max(1, data.bank_count)
+        flags = [self.bitflag_filter_item if i < keep else 0 for i in range(n)]
+        return flags, []
+
+
 class JOYDRIVER_UL_mappings(UIList):
     @_guarded("the mapping list", ([], []))
     def filter_items(self, context, data, propname):
@@ -65,7 +107,8 @@ class JOYDRIVER_UL_mappings(UIList):
                   active_propname, index):
         row = layout.row(align=True)
         sj = context.scene.joydriver
-        row.active = item.bank == 0 or item.bank == sj.active_bank
+        row.active = (item.bank == 0 or not sj.active_bank
+                      or item.bank == sj.active_bank)
         iid = _icon_id(item.icon_path)
         if iid:
             row.prop(item, "name", text="", emboss=False, icon_value=iid)
@@ -123,8 +166,7 @@ def _draw_input(col, s, m, top, side=""):
         btn.prop(m, "device")
         btn.prop(m, "index")
         if top:
-            col.prop(m, "bank")
-            _bank_hint(col, s, m.bank)
+            col.prop(m, "bank_pick")
         col.separator()
         col.prop(m, "wave_gate")
         if m.wave_gate != "ALWAYS":
@@ -160,8 +202,7 @@ def _draw_input(col, s, m, top, side=""):
             col.prop(m, "device")
             col.prop(m, "index")
         if top:
-            col.prop(m, "bank")
-            _bank_hint(col, s, m.bank)
+            col.prop(m, "bank_pick")
             if m.source != "BUTTON_PAIR":
                 col.prop(m, "adv_input")
             if m.adv_input and m.source != "BUTTON_PAIR":
@@ -191,7 +232,6 @@ def _draw_input(col, s, m, top, side=""):
 
         def step_props():
             col.prop(m, "step_amount")
-            col.prop(m, "step_limit")
             origin_button()
 
         if eff == "BUTTON":
@@ -238,10 +278,59 @@ def _draw_input(col, s, m, top, side=""):
             else:
                 col.prop(m, "smoothing")
     col.separator()
-    if _mode_of(m) != "STEP":
-        col.prop(m, "out_min")
-        col.prop(m, "out_max")
+    mode = _mode_of(m)
+    rest = _rest_mode(m)
+    # Output Max on top, Output Rest between, Output Min at the bottom.
+    # Speed and Increment get a lock beside Max and Min: locked keeps the
+    # value inside that limit, unlocked removes the limit.
+    for name, flag in (("out_max", "uncap_max"), ("out_rest", None),
+                       ("out_min", "uncap_min")):
+        row = col.row(align=True)
+        field = row.column(align=True)
+        if name == "out_rest":
+            field.active = rest or mode in ("RATE", "STEP")
+        elif name == "out_min":
+            field.active = not rest and not (
+                mode in ("RATE", "STEP") and getattr(m, flag))
+        else:
+            field.active = not (mode in ("RATE", "STEP") and getattr(m, flag))
+        field.prop(m, name)
+        if flag and mode in ("RATE", "STEP"):
+            lock = row.column(align=True)
+            lock.prop(m, flag, text="", toggle=True,
+                      icon="UNLOCKED" if getattr(m, flag) else "LOCKED")
     col.prop(m, "out_degrees")
+
+
+def _draw_reservations(body, s):
+    """Reserved device numbers: one line per reservation, connected or not."""
+    row = body.row(align=True)
+    row.label(text="Reserved numbers" if s.device_slots
+              else "Click a lock to reserve a device's number")
+    if any(i.get("slot") is None for i in _rt["ids"].values()):
+        row.operator("joydriver.device_reserve_all", text="Reserve All",
+                     icon="LOCKED")
+    if not s.device_slots:
+        return
+    here = {i["slot"] for i in _rt["ids"].values() if i.get("slot") is not None}
+    box = body.box().column(align=True)
+    kinds = {}
+    for sl in s.device_slots:
+        kinds[sl.vp or sl.name] = kinds.get(sl.vp or sl.name, 0) + 1
+    shaky = False
+    for k, sl in enumerate(s.device_slots):
+        r = box.row(align=True)
+        r.prop(sl, "number", text="")
+        label = sl.name + ("  [%s]" % sl.serial if sl.serial else "")
+        r.label(text=label if k in here else label + "  (not connected)",
+                icon="CHECKMARK" if k in here else "TIME")
+        r.operator("joydriver.device_unreserve", text="", icon="X").index = k
+        if not sl.serial and kinds[sl.vp or sl.name] > 1:
+            shaky = True
+    if shaky:
+        body.label(text="Identical devices without a serial number can swap",
+                   icon="INFO")
+        body.label(text="places (they are told apart by the order found).")
 
 
 def _draw_banks(layout, s):
@@ -260,50 +349,42 @@ def _draw_banks(layout, s):
     body.use_property_split = True
     body.use_property_decorate = False
     body.prop(s, "bank_count")
-    col = body.column(align=True)
-    for b in range(1, s.bank_count + 1):
-        muted = bool(s.muted_banks & (1 << (b - 1)))
-        info = _bank_entry(s, b)
-        row = col.row(align=True)
-        if info is not None:
-            sw = row.row(align=True)
-            sw.scale_x = 0.5
-            sw.prop(info, "color", text="")
-            row.prop(info, "name", text="", placeholder="Bank %d" % b)
-        else:
-            row.label(text=_bank_name(s, b))
-        row.operator("joydriver.bank_set", text="", depress=(b == s.active_bank),
-                     icon="RADIOBUT_ON" if b == s.active_bank
-                     else "RADIOBUT_OFF").bank = b
-        row.operator("joydriver.bank_mute", text="", depress=muted,
-                     icon="MUTE_IPO_ON" if muted else "MUTE_IPO_OFF"
-                     ).bank = b
-        row.operator("joydriver.bank_duplicate", text="",
-                     icon="DUPLICATE").bank = b
+    _draw_all_row(body, s)
+    body.template_list("JOYDRIVER_UL_banks", "", s, "bank_info", s,
+                       "bank_list_index", rows=6)
     body.label(text="Colour and name each bank; the dot selects it, the "
                     "speaker mutes its drivers")
     body.prop(s, "mute_inactive_banks")
     body.prop(s, "pickup")
 
     body.separator()
+    shown = _shown_bank(s)
     row = body.row()
-    row.label(text="Bank Switch Buttons")
+    row.label(text="Bank Switch Buttons  (%s)" % _bank_name(s, shown))
     row.operator("joydriver.bank_switch_add", text="", icon="ADD")
-    if not s.bank_switches:
-        body.label(text="Press + then a joystick button to add one")
-    for i, sw in enumerate(s.bank_switches):
+    mine = [i for i, sw in enumerate(s.bank_switches)
+            if sw.mode in {"NEXT", "PREV"} or sw.target == shown]
+    if not mine:
+        body.label(text="None for this bank: press + then a joystick button")
+    if len(mine) < len(s.bank_switches):
+        body.label(text="%d switch(es) of other banks hidden"
+                   % (len(s.bank_switches) - len(mine)), icon="INFO")
+    for i in mine:
+        sw = s.bank_switches[i]
         box = body.box()
         row = box.row(align=True)
         if sw.learning:
             row.label(text="Press a button...", icon="REC")
         else:
-            row.label(text="Dev%d  Button %d" % (sw.device, sw.button))
+            row.label(text=(sw.alias + "  " if sw.alias else "")
+                      + "Dev%d  Button %d" % (sw.device, sw.button))
         op = row.operator("joydriver.bank_switch_learn", text="Learn",
                           depress=sw.learning)
         op.index = i
         op = row.operator("joydriver.bank_switch_remove", text="", icon="X")
         op.index = i
         col = box.column()
+        col.prop(sw, "alias")
         col.prop(sw, "device")
         col.prop(sw, "button")
         col.prop(sw, "mode")
@@ -346,9 +427,9 @@ class JOYDRIVER_PT_main(Panel):
         if _conflict():
             box = layout.box()
             box.alert = True
-            box.label(text="BlendJoyVisual is also enabled.",
+            box.label(text="BlendJoyVisual or BlendJoyMIDI is also enabled.",
                       icon="ERROR")
-            box.label(text="Disable it: this version replaces it.")
+            box.label(text="Disable it: they share the same data.")
 
         if _rt["err"]:
             box = layout.box()
@@ -392,9 +473,25 @@ class JOYDRIVER_PT_main(Panel):
                 body.label(text="No read access: " + ", ".join(linuxinput.denied()),
                            icon="ERROR")
                 body.label(text="Add your user to the 'input' group (see the guide)")
+            if midiinput.denied():
+                body.label(text="No read access to MIDI: "
+                           + ", ".join(midiinput.denied()), icon="ERROR")
+                body.label(text="Add your user to the 'audio' group (see the guide)")
+            if midiinput.busy():
+                body.label(text="In use by another program: "
+                           + ", ".join(midiinput.busy()), icon="INFO")
+            if s.use_midi and midiinput.error():
+                body.label(text=midiinput.error(), icon="ERROR")
             for i, j in _rt["joys"].items():
                 try:
-                    split = body.split(factor=0.62, align=True)
+                    info = _rt["ids"].get(i, {})
+                    held = info.get("slot") is not None
+                    row = body.row(align=True)
+                    op = row.operator("joydriver.device_reserve", text="",
+                                      icon="LOCKED" if held else "UNLOCKED",
+                                      depress=held)
+                    op.device = i
+                    split = row.split(factor=0.62, align=True)
                     split.label(text="%d: %s  (%dA %dB %dH)" % (
                         i, j.get_name(), j.get_numaxes(),
                         j.get_numbuttons(), j.get_numhats()))
@@ -404,8 +501,11 @@ class JOYDRIVER_PT_main(Panel):
                                    placeholder="Alias")
                 except Exception:  # noqa: BLE001
                     pass
+            if s.device_slots or _rt["joys"]:
+                _draw_reservations(body, s)
+            body.use_property_split = True
+            body.prop(s, "use_midi")
             if _rt["joys"]:
-                body.use_property_split = True
                 body.prop(s, "name_format")
 
         col = layout.column()
@@ -427,10 +527,11 @@ class JOYDRIVER_PT_main(Panel):
         col.operator("joydriver.mapping_remove", icon="REMOVE", text="")
         col.operator("joydriver.mapping_duplicate", icon="DUPLICATE", text="")
         col.separator()
-        col.operator("joydriver.mapping_move", icon="TRIA_UP",
-                     text="").direction = "UP"
-        col.operator("joydriver.mapping_move", icon="TRIA_DOWN",
-                     text="").direction = "DOWN"
+        for direction, ic in (("TOP", "TRIA_UP_BAR"), ("UP", "TRIA_UP"),
+                              ("DOWN", "TRIA_DOWN"),
+                              ("BOTTOM", "TRIA_DOWN_BAR")):
+            col.operator("joydriver.mapping_move", icon=ic,
+                         text="").direction = direction
 
         if not s.mappings:
             layout.label(text="Add a mapping, or right-click a property")
@@ -445,8 +546,7 @@ class JOYDRIVER_PT_main(Panel):
         if m.source == "MULTI":
             col = box.column()
             col.prop(m, "combine")
-            col.prop(m, "bank")
-            _bank_hint(col, s, m.bank)
+            col.prop(m, "bank_pick")
             col.prop(s, "auto_name")
             split = box.split(factor=0.5, align=True)
             for tag, sub in (("A", m.sub_a), ("B", m.sub_b)):
@@ -739,8 +839,14 @@ class JOYDRIVER_PT_monitor(Panel):
                     layout.label(text="Device %d  (%s)" % (i, _nick_for(s, i)))
                     flow = layout.grid_flow(row_major=True, columns=2,
                                             even_columns=True, align=True)
-                    for a in range(j.get_numaxes()):
-                        flow.label(text="A%d  %+.2f" % (a + 1, j.get_axis(a)))
+                    if hasattr(j, "monitor_axes"):
+                        for a in j.monitor_axes():
+                            flow.label(text="%s  %+.2f" % (
+                                j.axis_name(a), j.get_axis(a)))
+                    else:
+                        for a in range(j.get_numaxes()):
+                            flow.label(text="A%d  %+.2f" % (a + 1,
+                                                            j.get_axis(a)))
                     pressed = []
                     for b in range(j.get_numbuttons()):
                         if j.get_button(b):

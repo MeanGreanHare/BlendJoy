@@ -7,7 +7,8 @@ import time
 
 import bpy
 
-from .common import _carrier, _iter_ids, _mute_for, _redraw_ui, _rt, _zero
+from .common import (_carrier, _iter_ids, _mute_for, _redraw_ui, _rt,
+                     _toggle_bank_mute, _zero)
 from .devices import _detect_input
 
 
@@ -293,7 +294,7 @@ def _run_action(sc, a):
     if a.kind == "MUTE":
         s = sc.joydriver
         if a.mute_target == "BANK":
-            s.muted_banks ^= 1 << (max(1, a.mute_bank) - 1)
+            _toggle_bank_mute(s, a.mute_bank)
         elif a.mute_target == "MAPPING":
             m = s.mappings.get(a.mute_mapping)
             if m is not None:

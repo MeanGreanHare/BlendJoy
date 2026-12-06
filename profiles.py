@@ -27,7 +27,7 @@ _ACTION_FIELDS = ("kind", "input", "index", "frames", "advance", "repeat",
 _PROFILE_FIELDS = ("name", "icon_path", "source", "index", "adv_input", "src2", "index2",
                    "combine", "trigger", "deadzone", "invert",
                    "axis_range", "axis_mode", "hat_mode", "button_mode", "out_min", "out_max",
-                   "out_degrees", "rate_speed", "rate_tap", "rate_tap_time", "pulse_hold", "step_amount", "step_limit", "smoothing", "bank", "curve", "curve_strength",
+                   "out_degrees", "rate_speed", "rate_tap", "rate_tap_time", "pulse_hold", "step_amount", "step_limit", "step_mig", "uncapped", "uncap_min", "uncap_max", "out_rest", "rest_mig", "smoothing", "bank", "curve", "curve_strength",
                    "transition", "rise_time", "fall_time", "ramp_curve",
                    "wave_shape", "wave_freq", "wave_amp", "wave_phase",
                    "wave_duty", "wave_gate", "wave_stop", "wave_freq_src",
@@ -39,7 +39,7 @@ _INPUT_FIELDS = ("source", "index", "trigger", "deadzone", "invert",
                  "axis_range",
                  "axis_mode", "hat_mode",
                  "button_mode", "out_min", "out_max", "out_degrees",
-                 "rate_speed", "rate_tap", "rate_tap_time", "pulse_hold", "step_amount", "step_limit", "smoothing",
+                 "rate_speed", "rate_tap", "rate_tap_time", "pulse_hold", "step_amount", "step_limit", "step_mig", "uncapped", "uncap_min", "uncap_max", "out_rest", "rest_mig", "smoothing",
                  "curve", "curve_strength", "transition", "rise_time",
                  "fall_time", "ramp_curve", "wave_shape", "wave_freq",
                  "wave_amp", "wave_phase", "wave_duty", "wave_gate",
@@ -91,32 +91,34 @@ _profile_dir_cache = []
 
 
 def _import_visual_profiles(d):
-    """Once: copy profiles, presets, pictures and nicknames saved by the
-    separate BlendJoyVisual add-on (which this version replaces) into this
-    add-on's folder. Nothing already here is overwritten."""
-    marker = os.path.join(d, ".imported_from_visual")
-    try:
-        if os.path.exists(marker):
-            return
-        old = bpy.utils.extension_path_user(
-            (__package__ or "").rsplit(".", 1)[0] + ".blendjoyvisual",
-            path="profiles", create=False)
-    except Exception:  # noqa: BLE001
-        return
-    try:
-        if os.path.isdir(old) and os.path.abspath(old) != os.path.abspath(d):
-            for root, _dirs, files in os.walk(old):
-                rel = os.path.relpath(root, old)
-                dest = d if rel == "." else os.path.join(d, rel)
-                os.makedirs(dest, exist_ok=True)
-                for name in files:
-                    target = os.path.join(dest, name)
-                    if not os.path.exists(target):
-                        shutil.copy2(os.path.join(root, name), target)
-        with open(marker, "w") as f:
-            f.write("done\n")
-    except OSError:
-        pass
+    """Once per source: copy profiles, presets, pictures and nicknames saved
+    by the separate BlendJoyVisual and BlendJoyMIDI add-ons (which this
+    version replaces) into this add-on's folder. Nothing already here is
+    overwritten."""
+    for old_id, tag in (("blendjoyvisual", "visual"), ("blendjoymidi", "midi")):
+        marker = os.path.join(d, ".imported_from_" + tag)
+        try:
+            if os.path.exists(marker):
+                continue
+            old = bpy.utils.extension_path_user(
+                (__package__ or "").rsplit(".", 1)[0] + "." + old_id,
+                path="profiles", create=False)
+        except Exception:  # noqa: BLE001
+            continue
+        try:
+            if os.path.isdir(old) and os.path.abspath(old) != os.path.abspath(d):
+                for root, _dirs, files in os.walk(old):
+                    rel = os.path.relpath(root, old)
+                    dest = d if rel == "." else os.path.join(d, rel)
+                    os.makedirs(dest, exist_ok=True)
+                    for name in files:
+                        target = os.path.join(dest, name)
+                        if not os.path.exists(target):
+                            shutil.copy2(os.path.join(root, name), target)
+            with open(marker, "w") as f:
+                f.write("done\n")
+        except OSError:
+            pass
 
 
 def _profile_dir():
@@ -177,14 +179,16 @@ def _joy_info(i):
 
 # ---- the controller view in a profile ------------------------------------
 
-_VT_FIELDS = ("name", "bank")
-_VE_FIELDS = ("kind", "name", "text", "font_size", "align", "mapping",
+_VT_FIELDS = ("name", "bank", "label", "icon", "use_color")
+_VE_FIELDS = ("bank", "visible", "rot", "shear", "flip_x", "flip_y",
+              "show_value", "value_digits", "wire_thickness", "use_outline",
+              "kind", "name", "text", "font_size", "align", "mapping",
               "x2", "y2", "bend", "thickness", "arrow", "shape_saved",
               "dash", "use_fill", "fill_opacity", "corner", "ellipse",
               "x", "y", "w", "h", "shape", "show_label",
               "use_rest", "use_neg", "use_max", "use_min")
 _VE_COLORS = ("color", "color_rest", "color_neg", "color_max", "color_min",
-              "text_color", "line_color", "fill_color")
+              "text_color", "line_color", "fill_color", "wire_color")
 _VL_FIELDS = ("image", "show", "opacity", "fade", "fit")
 
 
@@ -199,6 +203,7 @@ def _collect_visual(s, idx, names):
             continue
         tab = {f: getattr(t, f) for f in _VT_FIELDS}
         tab["bound"] = t.device == idx
+        tab["color"] = list(t.color)
         tab["elements"] = []
         for e in elems:
             d = {f: getattr(e, f) for f in _VE_FIELDS}
@@ -206,6 +211,10 @@ def _collect_visual(s, idx, names):
                 d[c] = list(getattr(e, c))
             d["layers"] = [{f: getattr(l, f) for f in _VL_FIELDS}
                            for l in e.layers]
+            d["handles"] = [[h.u, h.v] for h in e.handles]
+            d["wire_handles"] = [[h.u, h.v] for h in e.wire_handles]
+            d["link"] = next((k for k, o in enumerate(elems)
+                              if e.source_eid and o.eid == e.source_eid), -1)
             tab["elements"].append(d)
         out.append(tab)
     return out
@@ -281,10 +290,21 @@ def _apply_visual(s, tabs, root, idx):
         except (TypeError, ValueError):
             pass
         t.device = idx if td.get("bound") else 0
+        for f in ("label", "icon"):
+            if isinstance(td.get(f), str):
+                setattr(t, f, td[f])
+        t.use_color = bool(td.get("use_color", False))
+        if isinstance(td.get("color"), (list, tuple)) and len(td["color"]) == 3:
+            try:
+                t.color = tuple(float(c) for c in td["color"])
+            except (TypeError, ValueError):
+                pass
+        made = []
         for ed in td.get("elements", []):
             if not isinstance(ed, dict):
                 continue
             e = s.vis_elems.add()
+            made.append((len(s.vis_elems) - 1, ed.get("link", -1)))
             e.tab = t.uid
             for f in _VE_FIELDS:
                 if f in ed:
@@ -292,6 +312,16 @@ def _apply_visual(s, tabs, root, idx):
                         setattr(e, f, ed[f])
                     except (TypeError, ValueError):
                         pass
+            for key, pts, cnt in (("handles", e.handles, "curve_count"),
+                                  ("wire_handles", e.wire_handles,
+                                   "wire_count")):
+                for pair in ed.get(key, []):
+                    try:
+                        h = pts.add()
+                        h.u, h.v = float(pair[0]), float(pair[1])
+                    except (TypeError, ValueError, IndexError):
+                        pass
+                setattr(e, cnt, len(pts))
             for c in _VE_COLORS:
                 if c in ed:
                     try:
@@ -310,6 +340,13 @@ def _apply_visual(s, tabs, root, idx):
                             setattr(ly, f, v)
                         except (TypeError, ValueError):
                             pass
+        for gi, li in made:                # connect the Value texts again
+            if isinstance(li, int) and 0 <= li < len(made):
+                src = s.vis_elems[made[li][0]]
+                if not src.eid:
+                    src.eid = s.vis_next_eid
+                    s.vis_next_eid += 1
+                s.vis_elems[gi].source_eid = src.eid
     s.vis_active_tab = max(0, min(s.vis_active_tab, len(s.vis_tabs) - 1))
     s.vis_active_elem = -1
 
@@ -325,7 +362,8 @@ def _build_profile(s, idx, label):
             for m in s.mappings if _belongs_to(m, idx)]
     if not maps:
         return None
-    switches = [{"button": sw.button, "mode": sw.mode, "target": sw.target}
+    switches = [{"button": sw.button, "mode": sw.mode, "target": sw.target,
+                 "alias": sw.alias}
                 for sw in s.bank_switches if sw.device == idx]
     acts = [{f: getattr(a, f) for f in _ACTION_FIELDS}
             for a in s.actions if a.device == idx]
@@ -526,6 +564,14 @@ def _apply_profile(s, stem, idx, preset=False):
         for tag, sub in (("sub_a", m.sub_a), ("sub_b", m.sub_b)):
             if isinstance(entry.get(tag), dict):
                 _apply_sub(sub, entry[tag], idx)
+                if "step_mig" not in entry[tag]:
+                    sub.step_mig = False    # older profile: Limit still to convert
+                if "rest_mig" not in entry[tag]:
+                    sub.rest_mig = False    # older profile: Rest still to set
+        if "step_mig" not in entry:
+            m.step_mig = False
+        if "rest_mig" not in entry:
+            m.rest_mig = False
         m.learning = False
         m.learning2 = False
 
@@ -537,7 +583,7 @@ def _apply_profile(s, stem, idx, preset=False):
         for entry in data.get("bank_switches", []):
             sw = s.bank_switches.add()
             sw.device = idx
-            for f in ("button", "mode", "target"):
+            for f in ("button", "mode", "target", "alias"):
                 if f in entry:
                     try:
                         setattr(sw, f, entry[f])

@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """BlendJoy: one-time migrations of older files."""
 
+import math
+
 import bpy
 
 from .common import (
     _CARRIER_NAME,
+    _is_hat,
+    _mode_of,
+    _rest_mode,
     _LEGACY_RE,
     _carrier,
     _driver_path,
@@ -33,6 +38,93 @@ def _migrate_wave_gate():
                         del m[k]
         except Exception:  # noqa: BLE001
             pass
+
+
+def _migrate_step_limit(s):
+    """Increment used its own Limit; it now counts between Output Min and
+    Max. Turn an older input's Limit into the same range, once. Inputs
+    created by this version are already marked as done."""
+    for m in s.mappings:
+        for inp in (m, m.sub_a, m.sub_b):
+            if inp.step_mig:
+                continue
+            inp.step_mig = True
+            try:
+                if _mode_of(inp) != "STEP":
+                    continue
+                lim = inp.step_limit
+                if _is_hat(inp):
+                    inp.out_min, inp.out_max = -abs(lim), abs(lim)
+                elif lim >= 0:
+                    inp.out_min, inp.out_max = 0.0, lim
+                else:
+                    inp.out_min, inp.out_max = lim, 0.0
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _migrate_limits(s):
+    """Older inputs: the single Uncapped lock becomes an unlock on both
+    Output Min and Output Max, and a Hold / Momentary / Toggle button, which
+    used Output Min as its off value, gets that value as its Output Rest
+    (once; inputs created by this version are already marked as done)."""
+    for m in s.mappings:
+        for inp in (m, m.sub_a, m.sub_b):
+            try:
+                if inp.uncapped:
+                    inp.uncapped = False
+                    inp.uncap_min = inp.uncap_max = True
+                if not inp.rest_mig:
+                    inp.rest_mig = True
+                    if _rest_mode(inp):
+                        inp.out_rest = inp.out_min
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _migrate_curves(s):
+    """A curved line used to have one Curve value; it now has handles. The
+    new handle sits where the old curve was in the middle."""
+    if s.curve_mig:
+        return
+    s.curve_mig = True
+    for e in s.vis_elems:
+        if e.kind == "LINE" and e.bend and not len(e.handles):
+            ln = math.hypot(e.x2 - e.x, e.y2 - e.y)
+            h = e.handles.add()
+            h.u, h.v = 0.5, (e.bend * 0.5 / ln) if ln > 1e-6 else 0.0
+            e.curve_count = 1
+            e.bend = 0.0
+
+
+def _migrate_elem_banks(s):
+    """Elements used to follow their mapping's bank by dimming; they now have
+    a bank of their own. Input elements start in their mapping's bank, the
+    rest in All."""
+    if s.elem_bank_mig:
+        return
+    s.elem_bank_mig = True
+    maps = {m.name: m.bank for m in s.mappings}
+    for e in s.vis_elems:
+        if e.kind == "INPUT" and not e.bank:
+            e.bank = maps.get(e.mapping, 0)
+
+
+def _migrate_bank_mutes(s):
+    """Muted banks used to be a bit mask of 16; each bank now has its own
+    flag, which scales to any number of banks."""
+    try:
+        bits = int(s.muted_banks)
+    except Exception:  # noqa: BLE001
+        return
+    if not bits:
+        return
+    s.muted_banks = 0
+    for n in range(1, 33):
+        if bits & (1 << (n - 1)):
+            while len(s.bank_info) < n:
+                s.bank_info.add()
+            s.bank_info[n - 1].muted = True
 
 
 def _bump(obj, *names):

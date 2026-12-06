@@ -16,6 +16,7 @@ from bpy.types import PropertyGroup
 from .common import (
     _carrier,
     _default_range,
+    _bank_name,
     _eff_source,
     _rewrite_driver_paths,
     _rt,
@@ -102,6 +103,34 @@ def _source_update(self, context):
         self.prev_source = new
 
 
+_bank_item_cache = []
+
+
+def _bank_items(self, context):
+    """The Bank dropdown: All, then each bank by name. A bank number beyond
+    the current bank count stays listed while a mapping uses it."""
+    items = [("0", "All", "Active in every bank", "NONE", 0)]
+    try:
+        s = self.id_data.joydriver
+        count = s.bank_count
+    except Exception:  # noqa: BLE001
+        s, count = None, 16
+    for n in range(1, max(count, self.bank) + 1):
+        name = _bank_name(s, n) if s is not None else "Bank %d" % n
+        items.append((str(n), name, "Only active while this bank is selected",
+                      "NONE", n))
+    _bank_item_cache[:] = items             # Blender keeps no copy of the strings
+    return items
+
+
+def _bank_get(self):
+    return self.bank
+
+
+def _bank_set(self, value):
+    self.bank = value
+
+
 def _mutes_update(self, context):
     """Re-apply every mute switch (all, per mapping, per bank) to the
     BlendJoy drivers so keyframes can play back where a driver is muted."""
@@ -181,7 +210,7 @@ def _input_annotations(multi):
                  "Holding the hat moves the value; releasing it stops"),
                 ("INCREMENT", "Increment",
                  "Each press steps the value: one direction adds the Step, "
-                 "the other subtracts it, stopping at the Limit"),
+                 "the other subtracts it, stopping at Output Min / Max"),
             ],
             default="ABSOLUTE",
         ),
@@ -210,8 +239,9 @@ def _input_annotations(multi):
                  "by itself"),
                 ("TOGGLE", "Toggle", "Each press flips on/off"),
                 ("STEP", "Increment",
-                 "Each press adds the Step to the output until the Limit is "
-                 "reached; the next press returns it to zero"),
+                 "Each press adds the Step to the output until Output Max "
+                 "is reached (Output Min when the Step is negative); the "
+                 "next press returns it to the start, which is Output Min"),
                 ("RATE", "Speed",
                  "Holding the button moves the value at the Speed; releasing "
                  "stops it. Invert moves it the other way"),
@@ -226,13 +256,30 @@ def _input_annotations(multi):
         "step_amount": FloatProperty(
             name="Step", default=0.1,
             description="Added to the output on each press (degrees if Degrees "
-                        "is on). Use a negative step to count downwards"),
+                        "is on). Use a negative step to count down from Output "
+                        "Max"),
         "step_limit": FloatProperty(
-            name="Limit", default=1.0,
-            description="The value at which counting stops. The press after "
-                        "this value is reached returns the output to zero"),
-        "out_min": FloatProperty(name="Output Min", default=-1.0),
+            name="Limit", default=1.0, options={"HIDDEN"},
+            description="Only used to bring older files up to date: the "
+                        "Increment range is now Output Min / Max"),
+        "step_mig": BoolProperty(default=False, options={"HIDDEN"}),
+        "uncapped": BoolProperty(default=False, options={"HIDDEN"}),
+        "uncap_min": BoolProperty(
+            name="Unlock Output Min", default=False,
+            description="Locked: Speed and Increment stay above Output Min. "
+                        "Unlocked: there is no lower limit"),
+        "uncap_max": BoolProperty(
+            name="Unlock Output Max", default=False,
+            description="Locked: Speed and Increment stay below Output Max. "
+                        "Unlocked: there is no upper limit, and Increment "
+                        "counts on without returning to the start"),
+        "rest_mig": BoolProperty(default=False, options={"HIDDEN"}),
         "out_max": FloatProperty(name="Output Max", default=1.0),
+        "out_rest": FloatProperty(
+            name="Output Rest", default=0.0,
+            description="The output while a Hold, Momentary or Toggle button "
+                        "is off. Output Min is not used for these"),
+        "out_min": FloatProperty(name="Output Min", default=-1.0),
         "out_degrees": BoolProperty(
             name="Degrees",
             description="Read Output Min/Max as degrees. The driver still "
@@ -389,8 +436,14 @@ def _mapping_annotations():
             name="Mute Driver", default=False, update=_mutes_update,
             description="Mute this mapping's drivers so keyframes on the "
                         "driven properties play back"),
+        "bank_pick": EnumProperty(
+            name="Bank", items=_bank_items, get=_bank_get, set=_bank_set,
+            description="All = active in every bank. Otherwise only active "
+                        "while that bank is selected; it holds its last value "
+                        "when the bank is inactive"),
         "bank": IntProperty(
-            name="Bank", min=0, max=16, default=0, update=_mutes_update,
+            name="Bank", min=0, max=128, default=0, update=_mutes_update,
+            options={"HIDDEN"},
             description=("0 = active in every bank. Otherwise only active "
                          "while that bank is selected; it holds its last value "
                          "when the bank is inactive")),
@@ -504,7 +557,7 @@ class JOYDRIVER_Action(PropertyGroup):
         items=[("ALL", "All Drivers", ""),
                ("BANK", "One Bank", ""),
                ("MAPPING", "One Mapping", "")])
-    mute_bank: IntProperty(name="Bank", default=1, min=1, max=16)
+    mute_bank: IntProperty(name="Bank", default=1, min=1, max=128)
     mute_mapping: StringProperty(name="Mapping")
     learning: BoolProperty(name="Learning", default=False)
 
@@ -513,13 +566,28 @@ class JOYDRIVER_BankSwitch(PropertyGroup):
     device: IntProperty(name="Device", min=1, default=1)
     button: IntProperty(name="Button", min=1, default=1)
     mode: EnumProperty(name="Mode", items=_BANK_MODES, default="SELECT")
-    target: IntProperty(name="Target Bank", min=1, max=16, default=2)
+    target: IntProperty(name="Target Bank", min=1, max=128, default=2)
     learning: BoolProperty(name="Learning", default=False)
+    alias: StringProperty(
+        name="Button Alias", default="",
+        description="A name for this button (the label on the controller, "
+                    "say). It is shown in the Banks list")
+
+
+def _bank_list_update(self):
+    """Selecting a bank in the list makes it the active bank (the tabs in
+    the controller view follow)."""
+    n = self.bank_list_index + 1
+    if n != self.active_bank and n <= max(1, self.bank_count):
+        from .banks import _set_bank
+        _set_bank(self.id_data, n)
 
 
 def _bank_count_update(self, context):
     if self.active_bank > self.bank_count:
         self.active_bank = self.bank_count
+    while len(self.bank_info) < self.bank_count:
+        self.bank_info.add()
 
 
 _filter_items_cache = []
@@ -574,6 +642,26 @@ class JOYDRIVER_Nick(PropertyGroup):
                     "name mappings, for example Stick.B6")
 
 
+def _slot_update(self, context):
+    _rt["need_scan"] = True             # hand the device numbers out again
+
+
+class JOYDRIVER_DeviceSlot(PropertyGroup):
+    """A reserved device number: the device that keeps it, and nobody else
+    can take it."""
+    number: IntProperty(
+        name="Number", min=1, default=1, update=_slot_update,
+        description="The device number this device keeps. No other device "
+                    "gets it, even while this one is unplugged")
+    name: StringProperty(options={"HIDDEN"})
+    vp: StringProperty(options={"HIDDEN"})        # USB vendor:product ids
+    serial: StringProperty(options={"HIDDEN"})
+
+
+def _vis_icon_update(self, context):
+    _vis_image_update(self, context)
+
+
 class JOYDRIVER_Bank(PropertyGroup):
     """A bank's name and colour. Entry n - 1 belongs to bank n."""
     name: StringProperty(
@@ -583,6 +671,21 @@ class JOYDRIVER_Bank(PropertyGroup):
         name="Colour", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(0.6, 0.6, 0.62),
         description="Colour that marks this bank in the lists and views")
+    muted: BoolProperty(
+        name="Mute", default=False, update=_mutes_update,
+        description="Mute the drivers of this bank")
+    lock: BoolProperty(
+        name="Lock", default=False,
+        description="Lock the elements of this bank in the controller view: "
+                    "they can be looked at and selected but not changed")
+    label: StringProperty(
+        name="Label", default="", update=_vis_touch,
+        description="Text shown on this bank's tab in the controller view. "
+                    "Empty shows the bank's name")
+    icon: StringProperty(
+        name="Icon", subtype="FILE_PATH", update=_vis_icon_update,
+        description="Picture shown on this bank's tab in the controller view "
+                    "(PNG, JPG or SVG). Empty for none")
 
 
 _VIS_SHOW = [
@@ -594,6 +697,40 @@ _VIS_SHOW = [
                              "positive button of a pair)"),
     ("NEGATIVE", "Negative", "Drawn while the input is pushed negative"),
 ]
+
+
+class JOYDRIVER_VPoint(PropertyGroup):
+    """A curve handle. u runs along the line from its start (0) to its end
+    (1), v sideways from it, both in units of the line's length, so the curve
+    keeps its shape when the ends move."""
+    u: FloatProperty(default=0.5)
+    v: FloatProperty(default=0.0)
+
+
+def _sync_points(points, n):
+    """Make a list of curve handles `n` long. A new one goes into the middle
+    of the longest gap; the last one is the first to go."""
+    while len(points) > n:
+        points.remove(len(points) - 1)
+    while len(points) < n:
+        chain = [(0.0, 0.0)] + [(q.u, q.v) for q in points] + [(1.0, 0.0)]
+        k = max(range(len(chain) - 1),
+                key=lambda i: (chain[i + 1][0] - chain[i][0]) ** 2
+                + (chain[i + 1][1] - chain[i][1]) ** 2)
+        a, b = chain[k], chain[k + 1]
+        q = points.add()
+        q.u, q.v = (a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5
+        points.move(len(points) - 1, k)
+
+
+def _curve_count_update(self, context):
+    _sync_points(self.handles, self.curve_count)
+    _vis_touch(self, context)
+
+
+def _wire_count_update(self, context):
+    _sync_points(self.wire_handles, self.wire_count)
+    _vis_touch(self, context)
 
 
 class JOYDRIVER_VLayer(PropertyGroup):
@@ -626,6 +763,8 @@ class JOYDRIVER_VElem(PropertyGroup):
         name="Type", default="INPUT", update=_vis_touch,
         items=[("INPUT", "Input", "Follows a mapping and shows its state"),
                ("TEXT", "Text", "A label or a block of text"),
+               ("VALUE", "Value", "Text that shows the output value of an "
+                                  "input element it is connected to"),
                ("IMAGE", "Image", "A picture that does not react to input"),
                ("LINE", "Line", "A line, arrow or curve"),
                ("BOX", "Box", "A rectangle or ellipse")])
@@ -678,6 +817,60 @@ class JOYDRIVER_VElem(PropertyGroup):
                           description="Draw an ellipse instead of a "
                                       "rectangle")
     tab: IntProperty(options={"HIDDEN"})        # uid of the tab it is on
+    bank: IntProperty(name="Bank", default=0, min=0, max=128,
+                      options={"HIDDEN"}, update=_vis_touch)
+    show_value: BoolProperty(
+        name="Show Value", default=False, update=_vis_touch,
+        description="Write the mapping's output value on the element")
+    value_digits: IntProperty(
+        name="Decimals", default=2, min=0, max=6, update=_vis_touch,
+        description="Decimal places of the value shown")
+    handles: CollectionProperty(type=JOYDRIVER_VPoint)
+    curve_count: IntProperty(
+        name="Curve Handles", default=0, min=0, max=32,
+        update=_curve_count_update,
+        description="How many handles bend the line (0 = straight). Drag "
+                    "them in the view; the curve passes through them")
+    wire_handles: CollectionProperty(type=JOYDRIVER_VPoint)
+    wire_count: IntProperty(
+        name="Wire Handles", default=0, min=0, max=32,
+        update=_wire_count_update,
+        description="How many handles bend the connecting line (0 = the "
+                    "usual node curve). Select the text and drag them")
+    use_outline: BoolProperty(
+        name="Outline", default=False, update=_vis_touch,
+        description="Draw a border around the text box")
+    wire_color: FloatVectorProperty(
+        name="Wire Colour", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
+        default=(0.75, 0.8, 0.95), update=_vis_touch,
+        description="Colour of the line that connects this text to its input")
+    wire_thickness: FloatProperty(
+        name="Wire Thickness", default=2.5, min=0.5, soft_max=12.0,
+        update=_vis_touch,
+        description="Thickness of the connecting line (view units)")
+    eid: IntProperty(options={"HIDDEN"})          # 0 until something connects
+    source_eid: IntProperty(options={"HIDDEN"})   # the element a Value reads
+    visible: BoolProperty(
+        name="Visible", default=True, update=_vis_touch,
+        description="Show the element in the controller view (it stays in "
+                    "the list)")
+    rot: FloatProperty(
+        name="Rotation", default=0.0, min=-360.0, max=360.0, update=_vis_touch,
+        description="Turn the element around its centre, in degrees "
+                    "(counter-clockwise)")
+    shear: FloatProperty(
+        name="Shear", default=0.0, min=-80.0, max=80.0, update=_vis_touch,
+        description="Slant the element sideways, in degrees")
+    flip_x: BoolProperty(name="Flip Horizontal", default=False,
+                         update=_vis_touch,
+                         description="Mirror the element left to right")
+    flip_y: BoolProperty(name="Flip Vertical", default=False,
+                         update=_vis_touch,
+                         description="Mirror the element top to bottom")
+    bank_pick: EnumProperty(
+        name="Bank", items=_bank_items, get=_bank_get, set=_bank_set,
+        description="The element is only shown while this bank is active. "
+                    "All = always shown")
     mapping: StringProperty(
         name="Input", update=_vis_touch,
         description="The mapping this element follows")
@@ -746,10 +939,30 @@ class JOYDRIVER_VTab(PropertyGroup):
         name="Device", min=0, default=0, update=_vis_touch,
         description="Controller this tab is for (0 = any). Used when adding "
                     "elements for every mapping")
+    bank_pick: EnumProperty(
+        name="Bank", items=_bank_items, get=_bank_get, set=_bank_set,
+        description="All = the tab is not tied to a bank. Otherwise it takes "
+                    "the bank's colour and can open when the bank becomes "
+                    "active (Follow Bank)")
+    label: StringProperty(
+        name="Label", default="", update=_vis_touch,
+        description="Text shown on the tab. Empty shows the name")
+    icon: StringProperty(
+        name="Icon", subtype="FILE_PATH", update=_vis_icon_update,
+        description="Picture shown on the tab (PNG, JPG or SVG). Empty for "
+                    "none")
+    use_color: BoolProperty(
+        name="Custom Colour", default=False, update=_vis_touch,
+        description="Colour the tab with its own colour instead of its "
+                    "bank's (a tab with neither is grey)")
+    color: FloatVectorProperty(
+        name="Colour", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
+        default=(0.45, 0.45, 0.5), update=_vis_touch)
 
 
 class JOYDRIVER_Settings(PropertyGroup):
     nicks: CollectionProperty(type=JOYDRIVER_Nick)
+    device_slots: CollectionProperty(type=JOYDRIVER_DeviceSlot)
     auto_name: BoolProperty(
         name="Name from Input", default=True,
         description="When Learn Input finishes, rename the mapping after "
@@ -761,6 +974,10 @@ class JOYDRIVER_Settings(PropertyGroup):
                     "{dev} the device number, {kind} A (axis), B (button) or "
                     "Hx / Hy (hat), {n} the input number")
     idx_base: IntProperty(options={"HIDDEN"})   # 1 once numbers start at 1
+    use_midi: BoolProperty(
+        name="MIDI Devices", default=True,
+        description="Read MIDI input ports as devices. Turn off to leave "
+                    "them free for another program")
     enabled: BoolProperty(name="Enable", default=False,
                           description="Poll the joystick and update mappings")
     rate: IntProperty(name="Poll Rate (Hz)", default=60, min=10, max=240)
@@ -798,9 +1015,35 @@ class JOYDRIVER_Settings(PropertyGroup):
         description="Only list the mappings that use this controller")
     mappings: CollectionProperty(type=JOYDRIVER_Mapping)
     bank_count: IntProperty(
-        name="Banks", default=2, min=1, max=16, update=_bank_count_update,
+        name="Banks", default=2, min=1, max=128, update=_bank_count_update,
         description="How many banks (sets of mappings) are available")
-    active_bank: IntProperty(name="Active Bank", default=1, min=1, max=16)
+    active_bank: IntProperty(
+        name="Active Bank", default=1, min=0, max=128,
+        description="The bank in use. 0 is All: every mapping is active, "
+                    "whatever bank it belongs to")
+    vis_flt_images: BoolProperty(name="Images", default=True,
+                                 description="Show images in the Elements list")
+    vis_flt_text: BoolProperty(name="Text", default=True,
+                               description="Show labels and text blocks in the Elements list")
+    vis_flt_drawings: BoolProperty(name="Drawings", default=True,
+                                   description="Show lines, arrows and boxes in the Elements list")
+    vis_flt_banks: BoolProperty(name="Other Banks", default=True,
+                                description="Show elements of banks other than the active one in the Elements list")
+    vis_next_eid: IntProperty(default=1, options={"HIDDEN"})
+    bank_all_lock: BoolProperty(
+        name="Lock All", default=False,
+        description="Lock the elements of bank All in the controller view")
+    curve_mig: BoolProperty(default=False, options={"HIDDEN"})
+    elem_bank_mig: BoolProperty(default=False, options={"HIDDEN"})
+    bank_list_index: IntProperty(default=0, min=0, options={"HIDDEN"},
+                                 update=lambda self, ctx: _bank_list_update(self))
+    bank_all_label: StringProperty(
+        name="Label", update=_vis_touch,
+        description="Text on the All tab in the controller view. Empty "
+                    "shows All")
+    bank_all_icon: StringProperty(
+        name="Icon", subtype="FILE_PATH", update=_vis_icon_update,
+        description="Picture on the All tab in the controller view")
     bank_switches: CollectionProperty(type=JOYDRIVER_BankSwitch)
     bank_info: CollectionProperty(type=JOYDRIVER_Bank)
     vis_tabs: CollectionProperty(type=JOYDRIVER_VTab)
@@ -828,6 +1071,28 @@ class JOYDRIVER_Settings(PropertyGroup):
         name="Bank Strip", default=True, update=_vis_touch,
         description="Show the bank names and colours along the bottom of "
                     "the view")
+    vis_label_pos: EnumProperty(
+        name="Label Position", default="RIGHT", update=_vis_touch,
+        items=[("ABOVE", "Above", "The label above the picture"),
+               ("BELOW", "Below", "The label below the picture"),
+               ("LEFT", "Left", "The label left of the picture"),
+               ("RIGHT", "Right", "The label right of the picture")],
+        description="Where the label goes relative to the picture, on the "
+                    "bank tabs and the tabs along the top")
+    vis_tab_height: IntProperty(
+        name="Tab Height", default=60, min=20, max=240, update=_vis_touch,
+        subtype="PIXEL", description="Height of the tabs along the top of "
+                                     "the controller view")
+    vis_tab_font: IntProperty(
+        name="Tab Font Size", default=14, min=8, max=60, update=_vis_touch,
+        description="Text size of the tabs along the top of the view")
+    vis_bank_height: IntProperty(
+        name="Bank Tab Height", default=60, min=20, max=240, update=_vis_touch,
+        subtype="PIXEL",
+        description="Height of the bank tabs in the controller view")
+    vis_bank_font: IntProperty(
+        name="Bank Font Size", default=14, min=8, max=60, update=_vis_touch,
+        description="Text size of the bank tabs in the controller view")
     drivers_muted: BoolProperty(
         name="Mute Drivers", default=False, update=_mutes_update,
         description="Mute every BlendJoy driver. Drivers override "

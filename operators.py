@@ -15,7 +15,9 @@ from bpy.props import (
 )
 from bpy.types import Operator
 
-from .common import _carrier, _clear_learning, _driver_path, _rt, _redraw_ui
+from . import midiinput
+from .common import (_carrier, _clear_learning, _driver_path, _rt, _redraw_ui,
+                     _shown_bank, _toggle_bank_mute)
 from .devices import (
     _init,
     _install_poll,
@@ -93,8 +95,80 @@ class JOYDRIVER_OT_rescan(Operator):
             self.report({"ERROR"}, _rt["err"] or "pygame unavailable")
             return {"CANCELLED"}
         _rt["idle_since"] = None    # keep SDL alive a while after a manual scan
+        midiinput.request_refresh()
         _rescan()
         self.report({"INFO"}, "%d device(s) found" % len(_rt["joys"]))
+        return {"FINISHED"}
+
+
+def _reserve(s, number):
+    """Reserve `number` for the device that has it now (by name and USB ids,
+    and by serial number when it has one). Replaces a reservation of that
+    number."""
+    info = _rt["ids"].get(number)
+    if info is None:
+        return False
+    for k in range(len(s.device_slots) - 1, -1, -1):
+        if s.device_slots[k].number == number:
+            s.device_slots.remove(k)
+    sl = s.device_slots.add()
+    sl.number = number
+    sl.name, sl.vp, sl.serial = info["name"], info["vp"], info["serial"]
+    _rt["need_scan"] = True
+    return True
+
+
+class JOYDRIVER_OT_device_reserve(Operator):
+    bl_idname = "joydriver.device_reserve"
+    bl_label = "Reserve Device Number"
+    bl_description = ("Keep this device's number: the device gets it back "
+                      "whenever it is connected, in any order and on any "
+                      "computer that opens this file, and no other device "
+                      "takes it. Click again to release it")
+    bl_options = {"REGISTER", "UNDO"}
+
+    device: IntProperty(default=1)
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        info = _rt["ids"].get(self.device)
+        if info is not None and info.get("slot") is not None:
+            s.device_slots.remove(info["slot"])
+            _rt["need_scan"] = True
+        elif not _reserve(s, self.device):
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_device_reserve_all(Operator):
+    bl_idname = "joydriver.device_reserve_all"
+    bl_label = "Reserve All Connected"
+    bl_description = "Reserve the current number of every connected device"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        n = 0
+        for number, info in sorted(_rt["ids"].items()):
+            if info.get("slot") is None and _reserve(s, number):
+                n += 1
+        self.report({"INFO"}, "%d device number(s) reserved" % n)
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_device_unreserve(Operator):
+    bl_idname = "joydriver.device_unreserve"
+    bl_label = "Release Reserved Number"
+    bl_description = "Release this reserved device number"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(default=0)
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        if 0 <= self.index < len(s.device_slots):
+            s.device_slots.remove(self.index)
+            _rt["need_scan"] = True
         return {"FINISHED"}
 
 
@@ -133,7 +207,7 @@ class JOYDRIVER_OT_bank_duplicate(Operator):
                       "mappings, into a new bank at the end of the list")
     bl_options = {"REGISTER", "UNDO"}
 
-    bank: IntProperty(min=1, max=16, options={"HIDDEN", "SKIP_SAVE"})
+    bank: IntProperty(min=1, max=128, options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
         new, n = _duplicate_bank(context.scene.joydriver, self.bank)
@@ -166,14 +240,17 @@ class JOYDRIVER_OT_mapping_move(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     direction: EnumProperty(
-        items=[("UP", "Up", ""), ("DOWN", "Down", "")],
+        items=[("TOP", "Top", ""), ("UP", "Up", ""), ("DOWN", "Down", ""),
+               ("BOTTOM", "Bottom", "")],
         options={"HIDDEN", "SKIP_SAVE"})
 
     @classmethod
     def description(cls, context, properties):
-        return ("Move the selected mapping up in the list"
-                if properties.direction == "UP"
-                else "Move the selected mapping down in the list")
+        return {"TOP": "Move the selected mapping to the top of the list",
+                "UP": "Move the selected mapping up in the list",
+                "DOWN": "Move the selected mapping down in the list",
+                "BOTTOM": "Move the selected mapping to the bottom of the "
+                          "list"}.get(properties.direction, "")
 
     @classmethod
     def poll(cls, context):
@@ -182,8 +259,10 @@ class JOYDRIVER_OT_mapping_move(Operator):
     def execute(self, context):
         s = context.scene.joydriver
         i = s.active_index
-        j = i - 1 if self.direction == "UP" else i + 1
-        if not (0 <= i < len(s.mappings) and 0 <= j < len(s.mappings)):
+        j = {"TOP": 0, "UP": i - 1, "DOWN": i + 1,
+             "BOTTOM": len(s.mappings) - 1}[self.direction]
+        if (not (0 <= i < len(s.mappings) and 0 <= j < len(s.mappings))
+                or j == i):
             return {"CANCELLED"}
         s.mappings.move(i, j)
         s.active_index = j
@@ -550,7 +629,7 @@ class JOYDRIVER_OT_bank_set(Operator):
     bl_label = "Set Active Bank"
     bl_description = "Make this the active bank"
 
-    bank: IntProperty(default=1, options={"HIDDEN", "SKIP_SAVE"})
+    bank: IntProperty(default=1, min=0, options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
         _set_bank(context.scene, self.bank)
@@ -566,7 +645,7 @@ class JOYDRIVER_OT_bank_switch_add(Operator):
     def execute(self, context):
         s = context.scene.joydriver
         sw = s.bank_switches.add()
-        sw.target = min(max(1, s.bank_count), 2)
+        sw.target = _shown_bank(s)
         for other in s.bank_switches:
             other.learning = False
         sw.learning = True
@@ -699,7 +778,7 @@ class JOYDRIVER_OT_bank_mute(Operator):
 
     def execute(self, context):
         s = context.scene.joydriver
-        s.muted_banks ^= 1 << (max(1, self.bank) - 1)
+        _toggle_bank_mute(s, self.bank)
         return {"FINISHED"}
 
 

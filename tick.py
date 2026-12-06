@@ -6,14 +6,14 @@ import time
 import bpy
 
 from .common import _carrier, _guarded, _log_error, _redraw_ui, _redraw_viewports, _rt
-from . import linuxinput
-from .devices import _init, _learn, _rescan, _shutdown
+from . import linuxinput, midiinput
+from .devices import _init, _learn, _rescan, _shutdown, _sync_slots
 from .icons import _icons_poll
 from .processing import _process, _sub_key, _wave_state
 from .banks import _ensure_banks, _learn_switch, _process_switches
 from .keying import _learn_action, _process_actions, _record_tick
 from .migrations import (_migrate_index_base, _migrate_legacy_drivers,
-                         _migrate_wave_gate, _stamp_new_scenes)
+                         _migrate_bank_mutes, _migrate_curves, _migrate_elem_banks, _migrate_limits, _migrate_step_limit, _migrate_wave_gate, _stamp_new_scenes)
 from .nicknames import _apply_auto_name, _sync_nicks
 from .profiles import _auto_apply
 from .visual import _ensure_visual, _visual_tick
@@ -66,12 +66,16 @@ def _tick_impl():
         return 0.5
     _rt["idle_since"] = None
 
+    _sync_slots(scenes)         # before the first scan, so numbers come out right
     pg = _init()
     if pg is None:
         return 1.0
 
-    if linuxinput.devices_changed():
-        _rt["need_scan"] = True     # a Wii part was plugged in or removed
+    if midiinput.set_enabled(any(getattr(sc.joydriver, "use_midi", True)
+                                 for sc in scenes)):
+        _rt["need_scan"] = True     # MIDI switched on or off
+    if linuxinput.devices_changed() or midiinput.devices_changed():
+        _rt["need_scan"] = True     # a Wii part or MIDI port came or went
     if _rt["need_scan"]:
         _rescan()
         _sync_nicks(scenes)
@@ -81,7 +85,8 @@ def _tick_impl():
         if ev.type in (pg.JOYDEVICEADDED, pg.JOYDEVICEREMOVED):
             _rescan()
 
-    if linuxinput.poll_all():
+    gone = linuxinput.poll_all()
+    if midiinput.poll_all() or gone:
         _rt["need_scan"] = True
     _auto_apply(scenes)
 
@@ -90,6 +95,11 @@ def _tick_impl():
     dirty = False
     for sc in scenes:
         sj = sc.joydriver
+        _migrate_step_limit(sj)
+        _migrate_limits(sj)
+        _migrate_bank_mutes(sj)
+        _migrate_elem_banks(sj)
+        _migrate_curves(sj)
         min_change = sj.min_change
         for i, sw in enumerate(sj.bank_switches):
             if sw.learning:
@@ -135,7 +145,7 @@ def _tick_impl():
                     continue
             if m.name not in carrier:
                 carrier[m.name] = _rt["out"].get(key, m.value)
-            if m.bank and m.bank != sj.active_bank:
+            if m.bank and sj.active_bank and m.bank != sj.active_bank:
                 continue          # inactive bank: hold the last value
             if _process(m, key, min_change, carrier):
                 dirty = True

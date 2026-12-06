@@ -1,13 +1,12 @@
 BLENDJOY - USER GUIDE
 =====================
 
-This version includes the visual controller view, named and
-colour-coded banks, presets, triggers and everything else that was
-developed as BlendJoyVisual, which it replaces. Do not enable both: if
-BlendJoyVisual is still enabled the panel shows a warning. Your .blend
-files, drivers and profiles work unchanged; the first time this
-version runs it copies the profiles, presets, pictures and nicknames
-that BlendJoyVisual saved (nothing already here is overwritten).
+BlendJoy 0.8.0 adds MIDI input to the controller view and mapping engine
+of 0.7.0, and replaces the separate BlendJoyVisual and BlendJoyMIDI add-ons:
+install it instead of, not next to, them (if one is also enabled the panel
+shows a warning). Your .blend files, drivers and profiles work unchanged;
+the first time it runs it copies the profiles, presets, pictures and
+nicknames those add-ons saved (nothing already here is overwritten).
 
 BlendJoy lets you map the axes, buttons and hats of a joystick,
 gamepad, wheel or throttle to Blender drivers, so you can animate and
@@ -130,8 +129,9 @@ and current output value. Mappings in an inactive bank are greyed out.
   Index           Which axis, button or hat on that device. Devices and
                   inputs are numbered from 1, like the labels on a
                   controller: the button marked 6 is Index 6.
-  Bank            Which bank the mapping belongs to (see Banks below).
-                  0 = active in every bank.
+  Bank            Which bank the mapping belongs to (see Banks below), chosen
+                  from a dropdown that lists each bank by its name. "All"
+                  means active in every bank.
 
 Axes and hats:
   Dead Zone       Input within this distance of centre counts as zero.
@@ -162,20 +162,38 @@ Buttons:
                   Transition settings (Smoothing, or Timed with Rise and
                   Fall time) to control how fast it goes up and down.
                   Toggle: each press flips between on and off.
-                  Increment: each press adds Step to the output. When the
-                  output has reached Limit, the next press returns it to
-                  zero and counting starts again. The last step is
-                  trimmed to the Limit (step 40, limit 90 gives 0, 40,
-                  80, 90, 0). A negative Step and Limit count downwards.
-                  Step and Limit use degrees when Degrees is ticked.
-                  Output Min/Max and Invert are not used in this mode.
+                  Increment: each press adds Step to the output, counting
+                  from Output Min up to Output Max. When the output has
+                  reached Output Max, the next press returns it to Output
+                  Min and counting starts again. The first value is Output
+                  Rest (kept inside the range). The last step is trimmed
+                  to Output Max (step 40, Output Min 0, Output Max 90 gives
+                  0, 40, 80, 90, 0). A negative Step counts down instead:
+                  it stops at Output Min and then returns to Output Max
+                  (set Output Rest to Output Max to start from the top).
+                  Output Min does not have to be zero (min 2, max 5,
+                  step 1 gives 2, 3, 4, 5, 2). Step and
+                  Output Min/Max use degrees when Degrees is ticked. The
+                  locks beside Output Min and Max remove either limit:
+                  see "The Output locks" at the end of this guide. Invert is not used in this mode.
                   Smoothing or Timed transitions still apply, so the
                   output glides to each new value.
 All sources:
   Invert          Flips the direction.
   Smoothing       Exponential smoothing of the output. Higher is smoother
                   but laggier. It depends on the poll rate.
-  Output Min/Max  The value the mapping produces at each end of its range.
+  Output Max      The value the mapping produces at the top of its range.
+  Output Rest     The value of a Hold, Momentary or Toggle button while it
+                  is off (it defaults to 0). In Speed and Increment mode it
+                  is the starting value and the value Return to Origin goes
+                  to, kept inside any limit that is locked. Greyed out for
+                  axes and hats in other modes.
+  Output Min      The value at the bottom of its range. Greyed out for
+                  Hold, Momentary and Toggle, which use Output Rest
+                  instead: Output Max is their on value.
+                  In Speed and Increment mode a lock beside Output Max and
+                  another beside Output Min remove that limit: see
+                  "The Output locks" at the end of this guide.
   Degrees         Reads Output Min/Max as degrees; the driver still gets
                   radians, so rotations turn by the angle you typed.
                   Switching it on moves a default range (-1 to 1) to
@@ -271,6 +289,36 @@ printed "6" on a controller is Index 6. Files and profiles made with an
 earlier version counted from 0; they are shifted up by one automatically
 the first time they are opened (once per file or profile), so existing
 mappings keep working.
+
+Reserved device numbers: a device's number normally follows the order the
+system lists the devices in. That order differs between computers and
+changes when a device is unplugged and plugged in again (it comes back
+last). To pin a number, click the lock beside the device in the Devices
+section (or "Reserve All" for every connected device). The reservation is
+saved in the .blend file, so it travels with it: on another computer the
+same model of controller gets the same number whatever place it is listed
+in, and the other devices fill the numbers that are left. While a reserved
+device is unplugged its number stays empty, so no other device takes it and
+your mappings still point at the right device when it returns. Reserved
+numbers are listed under the devices, with a field to change the number and
+an X to release it ("not connected" is shown for a device that is not
+here); clicking the lock again also releases it.
+  How a device is recognised: by its USB ids (vendor and product) or, for
+  MIDI ports and devices without them, by its name; a different name for
+  the same ids on another system (for example Windows and Linux) does not
+  matter. When the device has a serial number, the reservation also keeps
+  it, so two identical controllers each keep their own number: the one
+  with the other serial never takes it.
+  Serial numbers: pygame-ce does not report them, so BlendJoy reads the USB
+  serial from the system on Linux, and only when it cannot mix two devices
+  up (one connected device of that kind). Many controllers, including the
+  Logitech Extreme 3D Pro, have no serial number at all. Without one,
+  identical controllers are told apart by the order the system lists them
+  in, so they can swap places when replugged (the panel warns about it).
+  Windows and MIDI ports have no serial number here.
+  Reserving a number does not change mappings: they use the number, so
+  to follow a controller to another number, reserve the number the mappings
+  already use.
 
 Aliases: the Devices section lists each detected controller on one line:
 its number, its technical name and, beside it, an Alias field. An alias
@@ -401,11 +449,13 @@ Axis inputs have an Axis Mode setting.
 
 Hat Increment: set Hat Mode to Increment. Each press of the hat is one
 step: one direction adds the Step, the opposite subtracts it, and the
-value stops at +/- the Limit. Holding the hat gives a single step.
+value stops at Output Min and Output Max. It starts at Output Rest (kept
+inside the range). Holding the hat gives a
+single step.
 
 Return to Origin: the same button appears for buttons and hats in
-Increment mode, where it resets the count to zero (the next press starts
-again from the first step). The value updates in the viewport at once.
+Increment mode, where it resets the count to Output Rest (kept inside
+the locked limits; the next press starts again from the first step). The value updates in the viewport at once.
 
 In Speed mode:
   - Speed is in output units per second at full deflection (degrees per
@@ -424,8 +474,8 @@ In Speed mode:
     Time returns the value to its origin; holding longer moves it. The
     value starts moving only after the Tap Time has passed, so a tap does
     not nudge it first.
-  - "Return to Origin" sends the value back to zero (kept inside Output
-    Min / Max). In a Multi-Source each half has its own button.
+  - "Return to Origin" sends the value back to Output Rest (kept inside
+    any locked limit). In a Multi-Source each half has its own button.
   - It also works in each half of a Multi-Source.
 
 -------------------------------------------------------------------------
@@ -1057,3 +1107,275 @@ Labels, text, images, selection and right-click (0.4.0)
   Everything developed as BlendJoyVisual is now part of BlendJoy itself,
   which replaces it. First run copies the profiles, presets, pictures and
   nicknames BlendJoyVisual saved.
+
+
+-------------------------------------------------------------------------
+MIDI DEVICES (new in BlendJoy 0.8.0)
+-------------------------------------------------------------------------
+
+Every MIDI input port (keyboards, pad controllers, fader boxes, knob
+boxes, drum pads, anything that sends MIDI) appears in the Devices list like
+a joystick, e.g.  "2: MPK mini MIDI 1  (2080A 4096B 0H)". Everything that
+works for a joystick works for it: Learn, mappings, banks, profiles,
+presets, aliases, the Live Monitor and the controller view.
+
+How the ports are read
+  Linux     Directly from the kernel's raw MIDI devices (/dev/snd/midiC*D*).
+            No MIDI library is needed. Plugging a device in or out is
+            noticed within a second, with no Rescan.
+            Your user needs read access to those devices. On most desktop
+            systems that is automatic for the logged-in user; if the Devices
+            box says "No read access to MIDI", add yourself to the 'audio'
+            group:   sudo usermod -aG audio $USER   and log in again.
+            A port that another program has open (a DAW, for example) cannot
+            be shared: it is listed as "In use by another program". Close
+            the other program, then click Rescan. Tick off "MIDI Devices" in
+            the Devices box to leave all MIDI ports alone.
+  Windows   Through pygame.midi, which comes with pygame-ce (the Install
+  / macOS   pygame-ce button already installs it). Windows only lists the
+            devices that were connected when the library started, so click
+            Rescan after plugging one in.
+  Software and virtual MIDI ports (a virtual cable, the ALSA "Midi Through"
+  port) are not shown on Linux. Hardware and USB class-compliant devices are.
+
+What a MIDI device offers (one device per port, all 16 channels)
+  Axes      Per channel: control change (CC) 0-127, pitch bend, and channel
+            pressure (aftertouch).
+  Buttons   Per channel: the 128 notes (pressed while the note is held), and
+            every control change again as a button, pressed when its value
+            is 64 or more. Many keyboards send their transport, pad and
+            pedal buttons as control changes (they send 0 released and 127
+            pressed); as buttons they get everything a button gets: Hold,
+            Toggle, Momentary, Button Pair, the Wave Generator gate, bank
+            switches and actions.
+  Hats      None.
+
+Numbers never change, so a mapping keeps working when you reconnect:
+  axis number   = (channel - 1) * 130 + CC number + 1      (CC 0-127)
+                  (channel - 1) * 130 + 129                 pitch bend
+                  (channel - 1) * 130 + 130                 channel pressure
+  button number = (channel - 1) * 128 + note number + 1          (notes)
+                  2048 + (channel - 1) * 128 + CC number + 1      (control as button)
+You rarely need these: use Learn and move the control. Mappings are named
+after what they read, for example  Pad.Ch1CC7  (channel 1, CC 7),
+Pad.Ch1PB (pitch bend), Pad.Ch1AT (pressure), Pad.Ch10N36 (channel 10,
+note 36), Pad.Ch1CC115B (CC 115 used as a button).
+
+Learn and ranges
+  Buttons that send control changes: Learn recognises a control that has
+  only ever sent 0 and 127 and learns it as a button, not as an axis. If a
+  fader happens to send only those two values while you learn it (a very
+  fast flick), it is taken for a button: change the mapping's Source to
+  Axis and learn again, or the other way round for a button that was taken
+  for a fader. Once a control has sent any in-between value (a real fader
+  or knob), it is always learned as an axis until you restart Blender or
+  the device is reconnected. Bank switches, Button Pair, the Wave Generator
+  and actions always learn buttons, so a control button works there at once.
+  Learn finds the fader, knob, key or pad you move. Faders, knobs and
+  pressure rest at their minimum, so Learn turns on the "Trigger" checkbox
+  for them: they read 0 at rest and 1 fully up, instead of -1 to 1, and
+  the mapping's Output Min / Max start at 0 and 1 (unless you had already
+  changed them; in degrees they start at 0 and 90). That includes pads and
+  buttons that send control changes, which BlendJoy sees as axes: they rest
+  at 0 instead of -1. Pitch bend rests in the middle: it is not a trigger
+  and keeps -1 to 1. Untick Trigger if you want a -1 to 1 range from a knob.
+  Mappings you made with 0.8.0 keep their old range: Learn them again, or
+  set Output Min to 0.
+  MIDI never tells a program where a knob is until it is moved, so a fader
+  reads 0 until you touch it. Use the usual Pickup option to avoid jumps
+  when you switch banks.
+
+Live Monitor
+  A MIDI device lists only the axes that have moved (for example
+  "Ch1 CC7  +0.57") and the notes that are held ("Ch1 C4").
+
+Limits of this version
+  - Input only. Lights, motor faders and other output are not supported.
+  - Control changes are 7 bit. 14-bit pairs and endless (relative) encoders
+    read as ordinary 0-127 knobs.
+  - Program change, poly pressure, sysex, clock and system messages are
+    ignored. All Notes Off (CC 123) and All Sound Off (CC 120) release the
+    held notes of that channel.
+  - Device numbers: joysticks come first, then Wii parts, then MIDI ports.
+    Plugging a joystick in or out can renumber the MIDI devices, as it can
+    any device (profiles match the device itself, by name).
+
+-------------------------------------------------------------------------
+NEW IN 0.8.0 AND 0.9.0 (since 0.7.0)
+-------------------------------------------------------------------------
+  - MIDI input devices (see MIDI DEVICES above), with control changes also
+    offered as buttons.
+  - Output Max, Output Rest and Output Min, shown in that order. Output
+    Rest (default 0) is the off value of Hold, Momentary and Toggle buttons
+    (Output Min is not used for them), and the starting value and Return to
+    Origin value in Speed and Increment mode.
+  - A lock beside Output Max and one beside Output Min in Speed and
+    Increment mode: see THE OUTPUT LOCKS below.
+  - Increment counts between Output Min and Output Max instead of using its
+    own Limit field. Older mappings and profiles are converted the first
+    time they are used (a button's old Output Min becomes its Output Rest).
+  - The Bank field is a dropdown that reads "All" for bank 0.
+  - Reserved device numbers (see NUMBERING, ALIASES AND AUTOMATIC NAMES).
+
+-------------------------------------------------------------------------
+THE OUTPUT LOCKS (Speed and Increment modes)
+In Speed and Increment mode Output Max and Output Min each have a lock
+beside them. Locked (the default) keeps the value inside that limit.
+Unlocked, that field is greyed out and ignored, so the two limits can be
+set independently:
+  Speed      The value keeps moving past an unlocked limit as long as you
+             hold the input. Return to Origin goes to Output Rest (kept
+             inside any limit that is still locked).
+  Increment  With Output Max unlocked and a positive Step, the count never
+             stops and never returns to the start. With Output Min
+             unlocked, a negative Step does the same. The count starts at
+             Output Rest (kept inside the limits that are locked), and
+             Return to Origin sets it back there. After the last step the
+             next press returns to the bottom of the range (the top for a
+             negative Step), or to Output Rest when that end is unlocked.
+             To count down from the top, set Output Rest to Output Max. A
+             hat stops only at the limits that are locked.
+Both unlocked is a value that turns without end, for example a dial that
+spins an object any number of times.
+
+INCREMENT AND OLDER FILES
+Increment used to have its own Limit field. It now uses Output Min and Max
+instead. Mappings from older files and profiles are converted the first
+time they are used: a Limit of 5 becomes the range 0 to 5 (a negative
+Limit -3 becomes -3 to 0, and a hat's Limit 0.5 becomes -0.5 to 0.5), so
+they behave as before.
+
+
+Version 0.10.2: All tab, synced banks, Appearance section
+  * Bank 0 is "All": every mapping is live whatever its bank. The bank tab
+    strip starts with an All tab, the Banks lists have an All row, and the
+    bank dropdowns (mapping bank, tab bank) show "All" instead of 0. The
+    tab's Bank field is now a dropdown and the "= Bank" line is gone. The
+    All tab can have its own label and icon (Appearance section).
+  * Selecting a bank in the Banks list makes it the active bank, and the
+    bank tabs follow; changing the active bank moves the list selection.
+  * Tabs and Banks: the appearance settings (label position, tab and bank
+    tab height and font, selected tab and bank label/icon/colour, bank strip
+    on/off) are one collapsible "Appearance" section directly under the
+    Banks list. They are no longer in the View panel.
+  * Elements list: the element in front is at the top. The up arrow moves
+    an element toward the front, the down arrow toward the back. The list
+    filter (small arrow at the bottom) has toggles to hide images, text and
+    drawings (lines, arrows, boxes).
+
+
+Version 0.10.3: element banks
+  * Every element in the controller view has a Bank setting (sidebar,
+    Elements, top of the element settings). It is only drawn and clickable
+    while that bank is active. Elements in bank All show on every bank tab;
+    the All tab itself shows only the bank All elements. New input elements start in their
+    mapping's bank; labels, images and drawings start in All. Existing
+    files: input elements move to their mapping's bank once.
+  * The Elements list filter (small arrow under the list) now also has
+    "Other Banks" to hide elements outside the active bank, next to the
+    Images, Text and Drawings toggles.
+
+
+Version 0.10.5: list filter, bank column, drag and drop
+  * The Elements list filter toggles (Images, Text, Drawings, Other Banks)
+    are now a row of buttons directly above the list.
+  * The Elements list has a Bank column (All, or the bank number).
+  * Drop .png, .jpg, .jpeg or .svg files onto the controller view to add
+    them as images on the active tab, at the drop position. Several files
+    can be dropped at once; they are offset a little from each other. A
+    locked tab refuses the drop.
+
+
+Version 0.10.6: visibility, corner resize, transforms
+  * Each element has a Visible toggle (the eye in the Elements list, and at
+    the top of the element settings). A hidden element is not drawn or
+    clickable in the controller view, but stays in the list.
+  * A selected element shows a handle on all four corners. Drag any corner
+    to resize; the opposite corner stays where it is. Shift keeps the shape,
+    Alt turns snapping off. This also works on turned and slanted elements.
+  * Transform (element settings): Rotation (degrees, counter-clockwise,
+    about the centre), Shear (slant sideways, degrees), Flip Horizontal and
+    Flip Vertical. They apply to inputs, images and boxes, including their
+    pictures. Text blocks only rotate. Lines are not transformed (move their
+    end handles instead). Input labels stay upright.
+
+
+Version 0.10.7: handles, flip icons, values, connections
+  * The Visible eye is at the right end of each Elements list row.
+  * A selected element has: a round handle on a stem above the top edge
+    (drag to rotate; Shift snaps to 15 degrees), a diamond on the top edge
+    (drag sideways to shear), and two icons beside it (click to flip
+    horizontally or vertically). Escape while dragging restores the old
+    rotation and shear. Text only rotates; lines have no handles of this
+    kind.
+  * Show Value (input element settings): writes the mapping's output value
+    on the element, with Decimals digits (under the label if it has one).
+  * Value Text (Elements, "Value Text"): a text that shows a number. Its
+    Format uses {} for the number ("Roll {} deg"); an empty format shows the
+    number alone, a format without {} gets the number after it.
+  * Connecting works like nodes: when a tab has a Value Text, every input
+    element shows a blue dot on its right side and each Value Text a green
+    dot on its left. Drag from a dot to the other kind to connect; a curved
+    wire shows the link. Dragging from a Value Text's dot and dropping on
+    empty space disconnects it (or use the X in its settings). An
+    unconnected Value Text can instead be given a Mapping directly. Links
+    survive duplicating a tab and profile export and import.
+
+
+Version 0.10.8: bank locks, hover dots, wire styling
+  * Banks can be locked (padlock in the Banks list, and next to the All row;
+    All is bank 0). Elements assigned to a locked bank can be selected but
+    not moved, resized, transformed, edited, duplicated, removed, reordered
+    or connected, and their sidebar settings are greyed out. Unlocking a
+    bank makes them editable again. A locked tab still locks everything on it.
+  * The connection dots now appear only while the mouse is over an element
+    (or next to its dot), and while a connection is being dragged (on the
+    elements it can land on). Locked elements never show them.
+  * Wires run between the centres of the two elements (the dots stay offset
+    at the sides). A Value Text has Wire Colour and Wire Thickness in its
+    settings; the wire is drawn under the elements.
+
+
+Version 0.10.9: text boxes, curve handles
+  * Text blocks, labels and Value Texts have Fill (colour, opacity) and
+    Outline (colour, thickness, line style) of their box, plus Corner for
+    rounded corners. Both are off by default.
+  * The Arrow button is gone: a Line already has arrowheads in its settings.
+  * Lines have a Curve Handles count (0 = straight). The curve passes
+    smoothly through the white square handles, which you drag in the view.
+    Raising the count adds a handle in the largest gap; lowering it removes
+    the last one. Handles are stored relative to the line, so the curve keeps
+    its shape when you move or resize the line by its ends. A line that was
+    curved with the old single Curve value gets one handle in its place.
+  * Wires of Value Texts have Wire Handles the same way (0 = the usual
+    node curve). Select the Value Text and drag the white circles. Handles
+    stay in proportion when either element is moved. Handles are copied with
+    duplicated elements and tabs and are kept in profiles.
+
+
+Version 0.10.10: stacking buttons, straight wires, aliases
+  * Wires are straight lines unless they have Wire Handles.
+  * New text blocks, labels and Value Texts start with Fill (100% opacity)
+    and Outline switched on. Existing ones are unchanged.
+  * The flip icons next to a selected element are larger. Four more icons
+    beside them move the element in the stack: to the top (front), up, down,
+    to the bottom (back). Text has no flip icons, so these sit in their place.
+    Lines do not have them (use the arrows next to the Elements list).
+  * The Elements list has Move to Top (front) and Move to Bottom (back)
+    buttons, and so does the mapping list in the main panel.
+  * Bank Switch Buttons (Banks section) now shows only the switches of the
+    active bank (of the bank selected in the list while All is active). Next
+    and Previous switches are not tied to a bank and always show. The "+"
+    button adds a switch for the bank shown.
+  * Each bank switch has a Button Alias (a name for the physical button).
+    The Banks list has an alias column that shows and edits the alias of the
+    switch that selects that bank. Aliases are kept in profiles.
+
+
+Version 0.11.0: the experimental features are now part of BlendJoy
+  Everything from the experimental builds 0.10.0 to 0.10.10 (up to 128 banks,
+  bank locks, mutes, labels and icons, the All bank, element banks, drag and
+  drop, rotate / shear / flip handles, value texts and wires, curve handles,
+  text fills and outlines, bank switch aliases and the stacking buttons) is
+  in the main BlendJoy. Files saved with 0.9.0 open as before. Configurations
+  tied to collections are not part of this version.

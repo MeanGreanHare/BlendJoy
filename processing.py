@@ -7,8 +7,8 @@ import time
 
 import bpy
 
-from .common import (_eff_source, _is_hat, _is_trigger, _mode_of, _out_scale,
-                     _rt, _zero)
+from .common import (_bounds, _eff_source, _is_hat, _is_trigger, _low, _mode_of,
+                     _out_scale, _rt, _zero)
 from .devices import _combine, _read
 
 
@@ -91,7 +91,7 @@ def _mapping_norm(scene_name, name, self_name, carrier):
         except (TypeError, ValueError):
             val = other.value
     k = _out_scale(other)
-    lo, hi = other.out_min * k, other.out_max * k
+    lo, hi = _low(other) * k, other.out_max * k
     span = hi - lo
     if abs(span) < 1e-9:
         return 1.0
@@ -205,7 +205,7 @@ def _pulse_t(m, key, pressed, now, min_change, carrier):
                 cur = m.value
         k = _out_scale(m)
         hi = m.out_max * k
-        eps = max(1e-6, abs((m.out_max - m.out_min) * k) * min_change)
+        eps = max(1e-6, abs((m.out_max - _low(m)) * k) * min_change)
         if abs(hi - cur) <= eps:
             st["phase"], st["t0"] = "hold", now
     if st["phase"] == "hold" and now - st["t0"] >= m.pulse_hold:
@@ -213,17 +213,41 @@ def _pulse_t(m, key, pressed, now, min_change, carrier):
     return 1.0 if st["phase"] in ("up", "hold") else 0.0
 
 
-def _step_next(val, step, limit):
-    """Next value for an Increment button: add the step, stop at the limit,
-    and return to zero on the press after the limit has been reached."""
-    eps = 1e-9 * max(1.0, abs(limit))
-    at_limit = (val >= limit - eps) if limit >= 0 else (val <= limit + eps)
-    if at_limit or abs(step) < 1e-12:
-        return 0.0
-    new = val + step
-    if (limit >= 0 and new > limit) or (limit < 0 and new < limit):
-        new = limit
-    return new
+def _clamp(x, lo, hi):
+    """Keep x between lo and hi; a side that is None has no limit."""
+    if lo is not None and x < lo:
+        x = lo
+    if hi is not None and x > hi:
+        x = hi
+    return x
+
+
+def _step_start(m):
+    """Where an Increment counter begins and where Return to Origin puts it:
+    Output Rest, kept inside the limits that are locked."""
+    return _clamp(m.out_rest, *_bounds(m))
+
+
+def _step_next(val, step, lo, hi):
+    """Next value for an Increment button: add the step, stop at the end it
+    counts towards (Output Max, or Output Min when counting down), and
+    return to the start on the press after that end has been reached. A
+    limit of None is not enforced: with no limit on the end it counts towards,
+    it never stops."""
+    if lo is not None and hi is not None and lo > hi:
+        lo, hi = hi, lo
+    start = hi if step < 0 else lo
+    if start is None:
+        start = _clamp(0.0, lo, hi)
+    end = lo if step < 0 else hi
+    eps = 1e-9 * max(1.0, abs(val), abs(lo or 0.0), abs(hi or 0.0))
+    if abs(step) < 1e-12:
+        return start
+    if end is not None and ((val <= end + eps) if step < 0 else (val >= end - eps)):
+        return start
+    if (lo is not None and val < lo - eps) or (hi is not None and val > hi + eps):
+        return start
+    return _clamp(val + step, lo, hi)
 
 
 def _tap_gate(m, key, now, active):
@@ -241,33 +265,35 @@ def _tap_gate(m, key, now, active):
     return False, False
 
 
-def _hat_step(val, step, limit):
-    """One hat press: add the signed step, staying within +-limit."""
-    lim = abs(limit)
-    return min(max(val + step, -lim), lim)
+def _hat_step(val, step, lo, hi):
+    """One hat press: add the signed step, staying between the limits that
+    are set (None is no limit)."""
+    if lo is not None and hi is not None and lo > hi:
+        lo, hi = hi, lo
+    return _clamp(val + step, lo, hi)
 
 
 def _rate_step(m, key, now, min_change, cur, rate, k, to_origin=False):
     """Speed mode: the stick sets how fast the value moves, and at the centre
     it stays put. The running value is kept here, so a slow speed still adds
     up even when each poll's change is below the min-change filter."""
-    lo, hi = sorted((m.out_min * k, m.out_max * k))
+    lo, hi = _bounds(m, k)
     last = _rt["rate_t"].get(key)
     _rt["rate_t"][key] = now
     dt = 0.0 if last is None else min(max(now - last, 0.0), 0.25)
-    eps = max(1e-6, (hi - lo) * min_change)
-    base = min(max(0.0, lo), hi) if cur is None else cur
+    eps = max(1e-6, abs(m.out_max - m.out_min) * k * min_change)
+    base = _clamp(m.out_rest * k, lo, hi) if cur is None else cur
     acc = _rt["rate"].get(key)
     if acc is None or abs(acc - base) > eps * 1.5 + 1e-6:
         acc = base                          # something else moved the value
-    acc = min(max(acc + rate * m.rate_speed * k * dt, lo), hi)
+    acc = _clamp(acc + rate * m.rate_speed * k * dt, lo, hi)
     if to_origin:
-        acc = min(max(0.0, lo), hi)
+        acc = _clamp(m.out_rest * k, lo, hi)
     _rt["rate"][key] = acc
     _rt["pickup"].pop(key, None)            # relative: nothing to pick up
     if cur is None:
         return acc, True
-    at_end = acc <= lo or acc >= hi
+    at_end = (lo is not None and acc <= lo) or (hi is not None and acc >= hi)
     if acc != cur and (at_end or abs(acc - cur) > eps):
         return acc, True
     return cur, False
@@ -309,10 +335,12 @@ def _step_input(m, key, now, min_change, cur, carrier):
                 # Hat Increment: each press of a direction is one step.
                 last = _rt["last_btn"].get(key, 0.0)
                 _rt["last_btn"][key] = v
-                val = _rt["step"].get(key, 0.0)
+                val = _rt["step"].get(key)
+                if val is None:
+                    val = _step_start(m)
                 if v != 0.0 and v != last:
                     val = _hat_step(val, math.copysign(abs(m.step_amount), v),
-                                    m.step_limit)
+                                    *_bounds(m))
                     _rt["step"][key] = val
                 step_goal = val * _out_scale(m)
                 t = 0.5
@@ -347,9 +375,11 @@ def _step_input(m, key, now, min_change, cur, carrier):
             elif m.button_mode == "STEP":
                 last = _rt["last_btn"].get(key, False)
                 _rt["last_btn"][key] = pressed
-                val = _rt["step"].get(key, 0.0)
+                val = _rt["step"].get(key)
+                if val is None:
+                    val = _step_start(m)
                 if pressed and not last:
-                    val = _step_next(val, m.step_amount, m.step_limit)
+                    val = _step_next(val, m.step_amount, *_bounds(m))
                     _rt["step"][key] = val
                 step_goal = val * _out_scale(m)
                 t = 0.5
@@ -380,11 +410,12 @@ def _step_input(m, key, now, min_change, cur, carrier):
             if not ok:
                 rate = 0.0
         return _rate_step(m, key, now, min_change, cur, rate, k, tapped)
-    span = (m.out_max - m.out_min) * k
-    goal = m.out_min * k + t * span
+    low = _low(m) * k
+    span = m.out_max * k - low
+    goal = low + t * span
     if step_goal is not None:
         goal = step_goal
-        span = abs(m.step_limit) * k
+        span = abs(m.out_max - m.out_min) * k or abs(m.step_amount) * k or k
     if cur is None:
         cur = goal                          # first run: start at the goal
 
@@ -473,11 +504,12 @@ def _process_multi(m, key, min_change, carrier):
 
 
 def _origin_of(m):
-    """The value an input returns to: zero, kept inside the output range
-    (Speed mode), or the Increment counter's zero."""
+    """The value an input returns to: Output Rest, kept inside the limits
+    that are locked."""
     k = _out_scale(m)
-    lo, hi = sorted((m.out_min * k, m.out_max * k))
-    return min(max(0.0, lo), hi)
+    if _mode_of(m) == "STEP":
+        return _step_start(m) * k
+    return _clamp(m.out_rest * k, *_bounds(m, k))
 
 
 def _return_origin(sc, m, carrier, side=""):
@@ -495,8 +527,9 @@ def _return_origin(sc, m, carrier, side=""):
     for skey, inp in inputs:
         mode = _mode_of(inp)
         if mode == "STEP":
-            _rt["step"][skey] = 0.0
-            val = 0.0
+            start = _step_start(inp)
+            _rt["step"][skey] = start
+            val = start * _out_scale(inp)
         elif mode == "RATE":
             val = _origin_of(inp)
             _rt["rate"][skey] = val

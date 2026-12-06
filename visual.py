@@ -24,15 +24,17 @@ import time
 import bpy
 import blf
 import gpu
-from bpy.props import (BoolProperty, EnumProperty, FloatProperty,
+from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty,
                        FloatVectorProperty, IntProperty, StringProperty)
 from bpy.types import (AddonPreferences, Menu, NodeTree, Operator, Panel,
                        UIList)
 from gpu_extras.batch import batch_for_shader
 
 from .banks import _set_bank
-from .common import (_CARRIER_NAME, _bank_color, _bank_entry, _bank_name,
-                     _carrier, _is_trigger, _out, _out_scale,
+from .common import (_CARRIER_NAME, _bank_color, _bank_locked, _bank_entry, _bank_label,
+                     _draw_all_row,
+                     _bank_muted, _bank_name,
+                     _carrier, _is_trigger, _low, _out, _out_scale,
                      _driver_path, _eff_source, _guarded, _mapping_devices,
                      _rt)
 from .visimages import (_vis, vis_apply_colorspace, vis_dirty, vis_error,
@@ -77,10 +79,11 @@ def _elem_state(sc, s, e):
     m = s.mappings.get(e.mapping) if e.mapping else None
     if m is None:
         return 0.0, True, False
-    span = m.out_max - m.out_min
+    low = _low(m)
+    span = m.out_max - low
     scale = _out_scale(m)
     val = _out(sc.name, m)
-    n = 0.0 if span == 0 else (val / scale - m.out_min) / span
+    n = 0.0 if span == 0 else (val / scale - low) / span
     n = max(0.0, min(1.0, n))
     eff = _eff_source(m)
     if m.source == "WAVE":
@@ -93,8 +96,47 @@ def _elem_state(sc, s, e):
              else n)
     if abs(v) <= ACTIVE_MIN:
         v = 0.0
-    in_bank = (not m.bank) or m.bank == s.active_bank
+    in_bank = (not m.bank) or not s.active_bank or m.bank == s.active_bank
     return v, in_bank, True
+
+
+def _src_elem(s, e):
+    """The element a Value text is connected to, or None."""
+    if not e.source_eid:
+        return None
+    for o in s.vis_elems:
+        if o.eid == e.source_eid:
+            return o
+    return None
+
+
+def _elem_value(sc, s, e):
+    """The output value of the mapping an element follows (a Value text:
+    the mapping of the element it is connected to), or None."""
+    name = e.mapping
+    if e.kind == "VALUE":
+        src = _src_elem(s, e)
+        if src is not None:
+            name = src.mapping
+    m = s.mappings.get(name) if name else None
+    return None if m is None else _out(sc.name, m)
+
+
+def _value_str(e, val):
+    """The number with the element's decimals; "-" when there is none."""
+    if val is None:
+        return "-"
+    return "%.*f" % (max(0, min(6, e.value_digits)), val)
+
+
+def _value_text(e, val):
+    """What a Value text shows: its format with {} replaced by the number
+    (the number alone if the format is empty; appended if it has no {})."""
+    num = _value_str(e, val)
+    fmt = _norm(e.text)
+    if not fmt:
+        return num
+    return fmt.replace("{}", num) if "{}" in fmt else fmt + " " + num
 
 
 def _layer_alpha(layer, v, dim):
@@ -220,45 +262,76 @@ def _apply_to_elements(s, all_tabs=False, d=None):
 _LOCKED = "This tab is locked"
 
 
+_LOCKED_BANK = "The bank of this element is locked"
+
+
+def _elem_locked(s, e):
+    """True when an element cannot be edited: its tab or its bank is
+    locked."""
+    return _tab_locked(s) or _bank_locked(s, e.bank)
+
+
 def _tab_locked(s):
     t = _active_tab(s)
     return t is not None and bool(t.lock)
 
 
-def _line_ctrl(e):
-    """Control point of a line's curve, its unit normal and its middle."""
-    dx, dy = e.x2 - e.x, e.y2 - e.y
-    ln = math.hypot(dx, dy) or 1.0
-    nx, ny = -dy / ln, dx / ln
-    mx, my = (e.x + e.x2) * 0.5, (e.y + e.y2) * 0.5
-    return (mx + nx * e.bend, my + ny * e.bend), (nx, ny), (mx, my)
+def _uv_points(a, b, handles):
+    """Curve handles as points, in the frame of the line from a to b."""
+    ex, ey = b[0] - a[0], b[1] - a[1]
+    fx, fy = -ey, ex
+    return [(a[0] + h.u * ex + h.v * fx, a[1] + h.u * ey + h.v * fy)
+            for h in handles]
 
 
-def _line_points(e, n=24):
-    """The line as points: two for a straight one, else a quadratic curve."""
-    if e.bend == 0.0:
-        return [(e.x, e.y), (e.x2, e.y2)]
-    (cx, cy), _, _ = _line_ctrl(e)
-    pts = []
-    for k in range(n + 1):
-        t = k / n
-        a, b, c = (1 - t) ** 2, 2 * (1 - t) * t, t * t
-        pts.append((a * e.x + b * cx + c * e.x2, a * e.y + b * cy + c * e.y2))
-    return pts
+def _uv_of(a, b, p):
+    """The (u, v) of a point in the frame of the line from a to b."""
+    ex, ey = b[0] - a[0], b[1] - a[1]
+    det = ex * ex + ey * ey
+    if det < 1e-9:
+        return 0.5, 0.0
+    dx, dy = p[0] - a[0], p[1] - a[1]
+    return (dx * ex + dy * ey) / det, (-dx * ey + dy * ex) / det
+
+
+def _spline(ctrl, per=14):
+    """A smooth curve through the points (Catmull-Rom)."""
+    if len(ctrl) < 3:
+        return list(ctrl)
+    out = []
+    for i in range(len(ctrl) - 1):
+        p0 = ctrl[i - 1] if i > 0 else ctrl[i]
+        p1, p2 = ctrl[i], ctrl[i + 1]
+        p3 = ctrl[i + 2] if i + 2 < len(ctrl) else ctrl[i + 1]
+        for k in range(per):
+            t = k / per
+            t2, t3 = t * t, t * t * t
+            out.append(tuple(
+                0.5 * (2 * p1[j] + (-p0[j] + p2[j]) * t
+                       + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2
+                       + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3)
+                for j in (0, 1)))
+    out.append(tuple(ctrl[-1]))
+    return out
+
+
+def _line_points(e, n=14):
+    """The line as points: two for a straight one, else a smooth curve
+    through its handles."""
+    a, b = (e.x, e.y), (e.x2, e.y2)
+    if not len(e.handles):
+        return [a, b]
+    return _spline([a] + _uv_points(a, b, e.handles) + [b], n)
 
 
 def _line_handles(e):
-    """Where the handles of a selected line are, in view space. The curve
-    passes through the BEND handle."""
-    _, (nx, ny), (mx, my) = _line_ctrl(e)
-    return {"START": (e.x, e.y), "END": (e.x2, e.y2),
-            "BEND": (mx + nx * e.bend * 0.5, my + ny * e.bend * 0.5)}
-
-
-def _bend_for(e, px, py):
-    """The bend that makes the curve pass through (px, py)."""
-    _, (nx, ny), (mx, my) = _line_ctrl(e)
-    return 2.0 * ((px - mx) * nx + (py - my) * ny)
+    """Where the handles of a selected line are, in view space (the curve
+    passes through the numbered ones)."""
+    a, b = (e.x, e.y), (e.x2, e.y2)
+    out = {"START": a, "END": b}
+    for k, p in enumerate(_uv_points(a, b, e.handles)):
+        out["H%d" % k] = p
+    return out
 
 
 def _seg_dist(px, py, ax, ay, bx, by):
@@ -305,27 +378,118 @@ def _box_border_hit(e, vx, vy, tol):
                for k in range(len(pts) - 1))
 
 
+_TEXTY = ("TEXT", "VALUE")          # kinds drawn as text: they only rotate
+
+
+def _elem_mat(e):
+    """The 2x2 map (a, b, c, d) an element applies to a point's offset from
+    its centre: flip, then shear, then rotate. Text only rotates, and lines
+    are not transformed (their ends are edited directly)."""
+    if e.kind == "LINE":
+        return 1.0, 0.0, 0.0, 1.0
+    rot = getattr(e, "rot", 0.0)
+    if e.kind in _TEXTY:
+        fx = fy = 1.0
+        sh = 0.0
+    else:
+        fx = -1.0 if getattr(e, "flip_x", False) else 1.0
+        fy = -1.0 if getattr(e, "flip_y", False) else 1.0
+        sh = math.tan(math.radians(getattr(e, "shear", 0.0)))
+    r = math.radians(rot)
+    cr, sr = math.cos(r), math.sin(r)
+    return (cr * fx, cr * sh * fy - sr * fy,
+            sr * fx, sr * sh * fy + cr * fy)
+
+
+def _plain(e):
+    """True when the element is drawn as an upright rectangle."""
+    return _elem_mat(e) == (1.0, 0.0, 0.0, 1.0)
+
+
+def _xf(e, px, py, mat=None):
+    """A point of the element's own (untransformed) rectangle, as it appears
+    in the view."""
+    a, b, c, d = mat or _elem_mat(e)
+    cx, cy = e.x + e.w * 0.5, e.y + e.h * 0.5
+    dx, dy = px - cx, py - cy
+    return cx + a * dx + b * dy, cy + c * dx + d * dy
+
+
+def _xf_inv(e, vx, vy, mat=None):
+    """A point of the view, as a point of the element's own rectangle."""
+    a, b, c, d = mat or _elem_mat(e)
+    det = a * d - b * c
+    if abs(det) < 1e-9:
+        return vx, vy
+    cx, cy = e.x + e.w * 0.5, e.y + e.h * 0.5
+    dx, dy = vx - cx, vy - cy
+    return cx + (d * dx - b * dy) / det, cy + (-c * dx + a * dy) / det
+
+
+def _corners(e):
+    """The four corners in the view: bottom-left, bottom-right, top-right,
+    top-left of the element's own rectangle."""
+    m = _elem_mat(e)
+    return [_xf(e, px, py, m) for px, py in
+            ((e.x, e.y), (e.x + e.w, e.y), (e.x + e.w, e.y + e.h),
+             (e.x, e.y + e.h))]
+
+
+def _resize_corner(e, k, vx, vy, step=0.0, keep_aspect=False, anchor=None):
+    """Drag corner `k` (0 BL, 1 BR, 2 TR, 3 TL) of the element to the view
+    point (vx, vy) with the opposite corner fixed. `anchor` is where that
+    corner was when the drag began. Sets x, y, w, h."""
+    sx, sy = ((1, 1), (-1, 1), (-1, -1), (1, -1))[k]   # the fixed corner's side
+    m = _elem_mat(e)
+    ax, ay = anchor
+    lx, ly = _xf_inv(e, vx, vy, m)                  # the drag point, upright
+    la, lb = _xf_inv(e, ax, ay, m)                  # the anchor, upright
+    # both points are in the old upright frame, so their difference is the
+    # signed distance between the two corners
+    nw = max(4.0, -sx * (lx - la))
+    nh = max(4.0, -sy * (ly - lb))
+    if step > 0.0:
+        nw, nh = max(4.0, _snap(nw, step)), max(4.0, _snap(nh, step))
+    if keep_aspect and e.w > 0:
+        nh = max(4.0, nw * e.h / e.w)
+    # the new centre puts the fixed corner back where it was
+    a, b, c, d = m
+    ox, oy = sx * nw * 0.5, sy * nh * 0.5
+    cx = ax - (a * ox + b * oy)
+    cy = ay - (c * ox + d * oy)
+    e.w, e.h = nw, nh
+    e.x, e.y = cx - nw * 0.5, cy - nh * 0.5
+
+
+def _elem_visible(s, e):
+    """Elements of bank 0 (All) are shown on every tab; an element of another
+    bank only while that bank is active. The All tab shows bank 0 only."""
+    return not e.bank or e.bank == s.active_bank
+
+
 def _hit_elem(s, uid, vx, vy, tol=4.0):
     """Index (in s.vis_elems) of the topmost element of tab `uid` under the
     view-space point, else -1. `tol` is how close a click must be to a line,
     in view units."""
     for i in range(len(s.vis_elems) - 1, -1, -1):
         e = s.vis_elems[i]
-        if e.tab != uid:
+        if (e.tab != uid or not _elem_visible(s, e)
+                or not getattr(e, "visible", True)):
             continue
         if e.kind == "LINE":
             if _line_hit(e, vx, vy, tol):
                 return i
             continue
+        px, py = _xf_inv(e, vx, vy)            # into the element's own frame
         if e.kind == "BOX" and not e.use_fill:      # only its border counts
-            if _box_border_hit(e, vx, vy, tol):
+            if _box_border_hit(e, px, py, tol):
                 return i
             continue
-        if not (e.x <= vx <= e.x + e.w and e.y <= vy <= e.y + e.h):
+        if not (e.x <= px <= e.x + e.w and e.y <= py <= e.y + e.h):
             continue
         if e.shape == "CIRCLE" or (e.kind == "BOX" and e.ellipse):
             rx, ry = max(e.w * 0.5, 1e-6), max(e.h * 0.5, 1e-6)
-            if ((vx - e.x - rx) / rx) ** 2 + ((vy - e.y - ry) / ry) ** 2 > 1:
+            if ((px - e.x - rx) / rx) ** 2 + ((py - e.y - ry) / ry) ** 2 > 1:
                 continue
         return i
     return -1
@@ -336,24 +500,106 @@ def _text_w(txt):
     return blf.dimensions(0, txt)[0]
 
 
+def _bank_icon(s, b):
+    """The loaded icon picture of bank `b`, or None."""
+    e = _bank_entry(s, b)
+    return vis_image(e.icon) if e is not None and e.icon else None
+
+
+def _tab_icon(t):
+    return vis_image(t.icon) if t.icon else None
+
+
+def _tab_label(t):
+    return t.label.strip() or t.name
+
+
+def _tab_color(s, t):
+    """The colour of a tab: its own, else its bank's, else None."""
+    if t.use_color:
+        return tuple(t.color)
+    if t.bank:
+        return _bank_color(s, t.bank)
+    return None
+
+
+def _chip_size(label, has_icon, bh, font, pos, extra=0.0):
+    """(width, picture side) of a tab holding a label and maybe a picture.
+    The label goes above, below, left or right of the picture."""
+    blf.size(0, font)
+    tw = blf.dimensions(0, label or " ")[0]
+    th = blf.dimensions(0, "Ag")[1]
+    if pos in ("ABOVE", "BELOW"):
+        side = max(8.0, bh - th - 14.0) if has_icon else 0.0
+        w = 14.0 + max(tw, side) + 10.0
+    else:
+        side = bh - 8.0 if has_icon else 0.0
+        w = 14.0 + tw + 10.0 + (side + 6.0 if has_icon else 0.0)
+    return max(w + extra, 40.0), side
+
+
+def _chip_parts(x0, y0, x1, y1, label, has_icon, font, pos):
+    """Where a tab's label and picture go: (text x, text y, picture rect or
+    None)."""
+    blf.size(0, font)
+    tw = blf.dimensions(0, label or " ")[0]
+    th = blf.dimensions(0, "Ag")[1]
+    cy = (y0 + y1) * 0.5
+    if not has_icon:
+        return x0 + 14.0, cy - th * 0.5, None
+    if pos in ("ABOVE", "BELOW"):
+        side = max(8.0, (y1 - y0) - th - 14.0)
+        cx = (x0 + 8.0 + x1) * 0.5
+        if pos == "ABOVE":
+            ty = y1 - 6.0 - th
+            ry = y0 + 6.0
+        else:
+            ty = y0 + 6.0
+            ry = y1 - 6.0 - side
+        return cx - tw * 0.5, ty, (cx - side * 0.5, ry, cx + side * 0.5,
+                                   ry + side)
+    side = (y1 - y0) - 8.0
+    if pos == "LEFT":
+        rx = x1 - 10.0 - side
+        return x0 + 14.0, cy - th * 0.5, (rx, cy - side * 0.5, rx + side,
+                                          cy + side * 0.5)
+    rx = x0 + 14.0
+    return rx + side + 6.0, cy - th * 0.5, (rx, cy - side * 0.5, rx + side,
+                                            cy + side * 0.5)
+
+
 def _layout(width, height, s):
     """Rectangles, in region pixels, of the tabs, the + button and the bank
-    chips. Drawing and clicking both use this, so they always agree."""
+    chips. Drawing and clicking both use this, so they always agree. Both
+    strips wrap onto further rows when they are full."""
     tabs = []
-    x, y1 = 8.0, height - 8.0
-    y0 = y1 - 24.0
+    th = float(s.vis_tab_height)
+    x, row = 8.0, 0
+    y1 = height - 8.0
     for i, t in enumerate(s.vis_tabs):
-        w = (_text_w(t.name or " ") + (30.0 if t.bank else 18.0)
-             + (16.0 if t.lock else 0.0))
-        tabs.append((i, x, y0, x + w, y1))
+        w, _side = _chip_size(_tab_label(t), _tab_icon(t) is not None, th,
+                              s.vis_tab_font, s.vis_label_pos,
+                              16.0 if t.lock else 0.0)
+        if x > 8.0 and x + w > width - 8.0:
+            x, row = 8.0, row + 1
+        top = y1 - row * (th + 3.0)
+        tabs.append((i, x, top - th, x + w, top))
         x += w + 3.0
-    plus = (x, y0, x + 24.0, y1)
+    if x > 8.0 and x + 24.0 > width - 8.0:
+        x, row = 8.0, row + 1
+    top = y1 - row * (th + 3.0)
+    plus = (x, top - th, x + 24.0, top)
     chips = []
     if s.vis_show_banks and s.bank_count > 1:
-        x, by0, by1 = 8.0, 8.0, 32.0
-        for b in range(1, s.bank_count + 1):
-            w = _text_w(_bank_name(s, b)) + 34.0
-            chips.append((b, x, by0, x + w, by1))
+        bh = float(s.vis_bank_height)
+        x, by0 = 8.0, 8.0
+        for b in range(0, s.bank_count + 1):               # 0 is All
+            w, _side = _chip_size(_bank_label(s, b), _bank_icon(s, b)
+                                  is not None, bh, s.vis_bank_font,
+                                  s.vis_label_pos)
+            if x > 8.0 and x + w > width - 8.0:
+                x, by0 = 8.0, by0 + bh + 3.0
+            chips.append((b, x, by0, x + w, by0 + bh))
             x += w + 3.0
     return tabs, plus, chips
 
@@ -381,12 +627,15 @@ def _hit_ui(width, height, s, mx, my):
 
 _ELEM_COPY = ("kind", "name", "text", "font_size", "align", "mapping",
               "x", "y", "w", "h", "shape", "show_label", "x2", "y2", "bend",
+              "use_outline",
               "thickness", "arrow", "shape_saved", "dash", "use_fill",
-              "fill_opacity", "corner", "ellipse")
+              "fill_opacity", "corner", "ellipse", "bank", "visible", "rot",
+              "shear", "flip_x", "flip_y", "show_value", "value_digits",
+              "source_eid", "wire_thickness")
 
 
 _COLOR_FIELDS = ("color", "color_rest", "color_neg", "color_max",
-                 "color_min", "text_color", "line_color", "fill_color")
+                 "color_min", "text_color", "line_color", "fill_color", "wire_color")
 _USE_FIELDS = ("use_rest", "use_neg", "use_max", "use_min")
 
 
@@ -407,6 +656,14 @@ def _copy_elem(src, dst, tab=None, dx=0.0, dy=0.0):
         setattr(dst, f, getattr(src, f))
     for layer in src.layers:
         _copy_layer(layer, dst.layers.add())
+    for name, cnt in (("handles", "curve_count"),
+                      ("wire_handles", "wire_count")):
+        pts = getattr(dst, name)
+        pts.clear()
+        for h in getattr(src, name):
+            q = pts.add()
+            q.u, q.v = h.u, h.v
+        setattr(dst, cnt, len(pts))
 
 
 def _new_tab(s, name=None):
@@ -460,8 +717,20 @@ def _tab_action(s, action):
         src = tabs[i]
         new = _new_tab(s, src.name + " copy")
         new.bank, new.device = src.bank, src.device
-        for e in [e for e in s.vis_elems if e.tab == src.uid]:
-            _copy_elem(e, s.vis_elems.add(), tab=new.uid)
+        new.label, new.icon = src.label, src.icon
+        new.use_color, new.color = src.use_color, tuple(src.color)
+        pairs = []
+        for k in [k for k, o in enumerate(s.vis_elems) if o.tab == src.uid]:
+            _copy_elem(s.vis_elems[k], s.vis_elems.add(), tab=new.uid)
+            pairs.append((k, len(s.vis_elems) - 1))
+        for old_i, new_i in pairs:         # connections stay inside the copy
+            sid = s.vis_elems[old_i].source_eid
+            tgt = next((n for o, n in pairs
+                        if sid and s.vis_elems[o].eid == sid), None)
+            s.vis_elems[new_i].source_eid = 0
+            if tgt is not None:
+                s.vis_elems[new_i].source_eid = _ensure_eid(s,
+                                                            s.vis_elems[tgt])
         s.vis_active_tab = len(tabs) - 1
     return ""
 
@@ -482,6 +751,7 @@ def _elem_action(s, action, centre=(0.0, 0.0)):
         if s.mappings and 0 <= s.active_index < len(s.mappings):
             e.mapping = s.mappings[s.active_index].name
             e.name = e.mapping
+            e.bank = s.mappings[s.active_index].bank
         else:
             e.name = "Element"
         s.vis_active_elem = len(elems) - 1
@@ -489,6 +759,8 @@ def _elem_action(s, action, centre=(0.0, 0.0)):
     i = s.vis_active_elem
     if not (0 <= i < len(elems)) or elems[i].tab != uid:
         return "No element selected"
+    if _bank_locked(s, elems[i].bank):
+        return _LOCKED_BANK
     if action == "REMOVE":
         elems.remove(i)
         mine = [k for k in range(len(elems)) if elems[k].tab == uid]
@@ -496,8 +768,14 @@ def _elem_action(s, action, centre=(0.0, 0.0)):
     elif action == "DUP":
         _copy_elem(elems[i], elems.add(), dx=20.0, dy=-20.0)
         s.vis_active_elem = len(elems) - 1
+    elif action in ("TOP", "BOTTOM"):
+        mine = [k for k in range(len(elems)) if elems[k].tab == uid]
+        j = mine[-1] if action == "TOP" else mine[0]    # the front is last
+        if j != i:
+            elems.move(i, j)
+            s.vis_active_elem = j
     elif action in ("UP", "DOWN"):
-        step = -1 if action == "UP" else 1
+        step = 1 if action == "UP" else -1     # the list shows the front first
         j = i + step
         while 0 <= j < len(elems) and elems[j].tab != uid:
             j += step
@@ -514,6 +792,8 @@ def _layer_action(s, action):
         return "No element selected"
     if _tab_locked(s):
         return _LOCKED
+    if _bank_locked(s, elems[i].bank):
+        return _LOCKED_BANK
     e = elems[i]
     layers = e.layers
     k = e.active_layer
@@ -590,18 +870,22 @@ def _sync_from_mapping(s):
         _sync["on"] = False
 
 
-def _add_text(s, centre=(0.0, 0.0), block=False):
-    """A label (one line) or a block of text, on the active tab."""
+def _add_text(s, centre=(0.0, 0.0), block=False, value=False):
+    """A label (one line), a block of text, or a Value text (a number read
+    from an input element), on the active tab."""
     uid = _tab_uid(s)
     if uid == 0:
         return "No tab selected"
     if _tab_locked(s):
         return _LOCKED
     e = s.vis_elems.add()
-    e.kind, e.tab, e.shape, e.show_label = "TEXT", uid, "NONE", False
+    e.kind, e.tab, e.shape, e.show_label = ("VALUE" if value else "TEXT"), \
+        uid, "NONE", False
     e.w, e.h = (220.0, 100.0) if block else (120.0, 28.0)
-    e.text = "Text block" if block else "Label"
-    e.name = e.text
+    e.use_fill = e.use_outline = True           # text boxes start filled
+    e.fill_opacity = 1.0                        # and outlined
+    e.text = "{}" if value else "Text block" if block else "Label"
+    e.name = "Value" if value else e.text
     e.x = _snap(centre[0] - e.w * 0.5, s.vis_snap)
     e.y = _snap(centre[1] - e.h * 0.5, s.vis_snap)
     s.vis_active_elem = len(s.vis_elems) - 1
@@ -629,7 +913,8 @@ def _add_image(s, path, centre=(0.0, 0.0)):
 
 
 def _add_line(s, centre=(0.0, 0.0), style="LINE"):
-    """A line, an arrow or a curve on the active tab."""
+    """A line on the active tab (arrowheads and curve handles are settings
+    of the line)."""
     uid = _tab_uid(s)
     if uid == 0:
         return "No tab selected"
@@ -640,9 +925,8 @@ def _add_line(s, centre=(0.0, 0.0), style="LINE"):
     e.x = _snap(centre[0] - 60.0, s.vis_snap)
     e.y = _snap(centre[1], s.vis_snap)
     e.x2, e.y2 = e.x + 120.0, e.y
-    e.bend = 50.0 if style == "CURVE" else 0.0
-    e.arrow = "END" if style == "ARROW" else "NONE"
-    e.name = style.title()
+    e.arrow = "NONE"
+    e.name = "Line"
     s.vis_active_elem = len(s.vis_elems) - 1
     return ""
 
@@ -852,6 +1136,7 @@ def _add_all(s, centre=(0.0, 0.0)):
         e = s.vis_elems.add()
         _apply_defaults(e, dflt)
         e.tab, e.mapping, e.name = t.uid, m.name, m.name
+        e.bank = m.bank
         e.x = (n % 6) * 100.0
         e.y = top - (n // 6) * 100.0
         n += 1
@@ -917,6 +1202,13 @@ def _text(x, y, txt, color, size=_FONT):
     blf.draw(0, txt)
 
 
+def _text_mid_left(x, cy, txt, color, size=_FONT):
+    """Text starting at x, centred vertically on cy."""
+    blf.size(0, size)
+    h = blf.dimensions(0, "Ag")[1]
+    _text(x, cy - h * 0.5, txt, color, size)
+
+
 def _text_mid(cx, cy, txt, color, size=_FONT):
     """Text centred both ways on (cx, cy)."""
     blf.size(0, size)
@@ -931,11 +1223,16 @@ def _text_centred(cx, y, txt, color, size=_FONT):
 
 
 def _image(img, x0, y0, x1, y1, alpha):
+    _image_quad(img, ((x0, y0), (x1, y0), (x1, y1), (x0, y1)), alpha)
+
+
+def _image_quad(img, pts, alpha):
+    """A picture on any four corners (bottom-left first)."""
     sh, has_color = _shader("image")
     tex = gpu.texture.from_image(img)
     batch = batch_for_shader(
         sh, "TRI_FAN",
-        {"pos": ((x0, y0), (x1, y0), (x1, y1), (x0, y1)),
+        {"pos": tuple(pts),
          "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))})
     sh.bind()
     sh.uniform_sampler("image", tex)
@@ -973,10 +1270,30 @@ def _stroke(pts, th, col, dash, closed):
             _strip(_strip_pts(piece, th, False), col)
 
 
+def _draw_text_box(e, v2d):
+    """The fill and the outline of a text block, behind its text."""
+    if not (e.use_fill or e.use_outline):
+        return
+    scale = abs(v2d.view_to_region(1.0, 0.0, clip=False)[0]
+                - v2d.view_to_region(0.0, 0.0, clip=False)[0]) or 1.0
+    m = _elem_mat(e)
+    pts = [tuple(v2d.view_to_region(*_xf(e, x, y, m), clip=False))
+           for x, y in _outline(e)]
+    if e.use_fill:
+        cx = sum(p[0] for p in pts) / len(pts)
+        cy = sum(p[1] for p in pts) / len(pts)
+        _fan([(cx, cy)] + pts + [pts[0]],
+             (*tuple(e.fill_color), e.fill_opacity))
+    if e.use_outline and e.thickness > 0.0:
+        _stroke(pts, max(1.0, e.thickness * scale),
+                (*tuple(e.line_color), 1.0), e.dash, closed=True)
+
+
 def _draw_box(e, v2d, selected):
     scale = abs(v2d.view_to_region(1.0, 0.0, clip=False)[0]
                 - v2d.view_to_region(0.0, 0.0, clip=False)[0]) or 1.0
-    pts = [tuple(v2d.view_to_region(x, y, clip=False))
+    m = _elem_mat(e)
+    pts = [tuple(v2d.view_to_region(*_xf(e, x, y, m), clip=False))
            for x, y in _outline(e)]
     gpu.state.blend_set("ALPHA")
     if e.use_fill:
@@ -987,10 +1304,7 @@ def _draw_box(e, v2d, selected):
     if e.thickness > 0.0:
         _stroke(pts, max(1.0, e.thickness * scale),
                 (*tuple(e.line_color), 1.0), e.dash, closed=True)
-    ax, ay = v2d.view_to_region(e.x, e.y, clip=False)
-    bx, by = v2d.view_to_region(e.x + e.w, e.y + e.h, clip=False)
-    _draw_selection(selected, min(ax, bx), min(ay, by), max(ax, bx),
-                    max(ay, by))
+    _draw_selection_poly(selected, e, v2d)
 
 
 def _draw_line(e, v2d, selected):
@@ -1021,11 +1335,12 @@ def _draw_line(e, v2d, selected):
         orange = (1.0, 0.65, 0.2, 1.0)
         for name, (hx, hy) in _line_handles(e).items():
             rx, ry = v2d.view_to_region(hx, hy, clip=False)
-            r = 5.0 if name != "BEND" else 4.0
+            curve = name.startswith("H")
+            r = 4.0 if curve else 5.0
             _quad(rx - r - 1, ry - r - 1, rx + r + 1, ry + r + 1,
                   (0.1, 0.1, 0.1, 1.0))
             _quad(rx - r, ry - r, rx + r, ry + r,
-                  orange if name != "BEND" else (1.0, 1.0, 1.0, 1.0))
+                  (1.0, 1.0, 1.0, 1.0) if curve else orange)
 
 
 def _draw_elem(sc, s, e, v2d, selected, editing=False):
@@ -1036,27 +1351,54 @@ def _draw_elem(sc, s, e, v2d, selected, editing=False):
         _draw_box(e, v2d, selected)
         return
     v, in_bank, found = _elem_state(sc, s, e)
+    m = _elem_mat(e)
+    plain = m == (1.0, 0.0, 0.0, 1.0)
     ax, ay = v2d.view_to_region(e.x, e.y, clip=False)
     bx, by = v2d.view_to_region(e.x + e.w, e.y + e.h, clip=False)
     x0, x1 = sorted((ax, bx))
     y0, y1 = sorted((ay, by))
+    scale = (x1 - x0) / e.w if e.w > 0 else 1.0
     dim = not in_bank
     k = _DIM if dim else 1.0
+
+    def reg(px, py):
+        return tuple(v2d.view_to_region(*_xf(e, px, py, m), clip=False))
+
     gpu.state.blend_set("ALPHA")
-    if e.kind == "TEXT":
-        _draw_text_elem(e, x0, y0, x1, y1, _ed if editing else None)
-        _draw_selection(selected, x0, y0, x1, y1)
+    if e.kind in _TEXTY:
+        _draw_text_box(e, v2d)
+        shown = (_value_text(e, _elem_value(sc, s, e))
+                 if e.kind == "VALUE" and not editing else None)
+        _draw_text_elem(e, x0, y0, x1, y1, _ed if editing else None,
+                        0.0 if editing else getattr(e, "rot", 0.0), shown)
+        _draw_selection_poly(selected, e, v2d)
+        if selected and e.kind == "VALUE":
+            for hx, hy in _wire_ctrl(s, e, v2d):
+                _ellipse(hx, hy, 6.5, 6.5, (0.1, 0.1, 0.1, 1.0))
+                _ellipse(hx, hy, 5.0, 5.0, (1.0, 1.0, 1.0, 1.0))
         return
     if e.shape != "NONE":
         fill, edge = _elem_colors(e, v)
+        inset = 1.5 / scale if scale else 0.0
         if e.shape == "CIRCLE":
-            cx, cy, rx, ry = (x0 + x1) * .5, (y0 + y1) * .5, \
-                (x1 - x0) * .5, (y1 - y0) * .5
-            _ellipse(cx, cy, rx, ry, (*edge, k))
-            _ellipse(cx, cy, max(rx - 1.5, 0), max(ry - 1.5, 0), (*fill, k))
+            def ring(rx, ry, col):
+                cx, cy = e.x + e.w * 0.5, e.y + e.h * 0.5
+                pts = [reg(cx + rx * math.cos(2 * math.pi * j / 40),
+                           cy + ry * math.sin(2 * math.pi * j / 40))
+                       for j in range(40)]
+                mid = reg(cx, cy)
+                _fan([mid] + pts + [pts[0]], col)
+            ring(e.w * 0.5, e.h * 0.5, (*edge, k))
+            ring(max(e.w * 0.5 - inset, 0), max(e.h * 0.5 - inset, 0),
+                 (*fill, k))
         else:
-            _quad(x0, y0, x1, y1, (*edge, k))
-            _quad(x0 + 1.5, y0 + 1.5, x1 - 1.5, y1 - 1.5, (*fill, k))
+            _fan([reg(e.x, e.y), reg(e.x + e.w, e.y),
+                  reg(e.x + e.w, e.y + e.h), reg(e.x, e.y + e.h)],
+                 (*edge, k))
+            _fan([reg(e.x + inset, e.y + inset),
+                  reg(e.x + e.w - inset, e.y + inset),
+                  reg(e.x + e.w - inset, e.y + e.h - inset),
+                  reg(e.x + inset, e.y + e.h - inset)], (*fill, k))
     gpu.state.blend_set("ALPHA_PREMULT")
     for layer in e.layers:
         a = _layer_alpha(layer, v, dim)
@@ -1065,24 +1407,204 @@ def _draw_elem(sc, s, e, v2d, selected, editing=False):
         img = vis_image(layer.image)
         if img is None:
             continue
-        r = (x0, y0, x1, y1)
+        r = (e.x, e.y, e.x + e.w, e.y + e.h)
         if layer.fit:
-            r = _fit_rect(x0, y0, x1, y1, img.size[0], img.size[1])
-        _image(img, *r, a)
+            r = _fit_rect(*r, img.size[0], img.size[1])
+        _image_quad(img, [reg(r[0], r[1]), reg(r[2], r[1]),
+                          reg(r[2], r[3]), reg(r[0], r[3])], a)
     gpu.state.blend_set("ALPHA")
     if e.kind == "INPUT" and (editing or (e.show_label and e.name)):
         txt = _ed["buf"] if editing else e.name
         cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
-        _text_mid(cx, cy, txt, (0.85, 0.85, 0.88, k))
+        if not plain:
+            cx, cy = reg(e.x + e.w * 0.5, e.y + e.h * 0.5)
+        _text_mid(cx, cy + (8.0 if e.show_value else 0.0), txt,
+                  (0.85, 0.85, 0.88, k))
         if editing:
             blf.size(0, _FONT)
             left = cx - blf.dimensions(0, txt)[0] * 0.5
             px = left + blf.dimensions(0, txt[:_ed["cur"]])[0]
             _quad(px, cy - 9, px + 1.5, cy + 9, (1.0, 1.0, 1.0, 1.0))
-            _frame(x0, y0, x1, y1, (1.0, 0.65, 0.2, 0.9), 1.0)
+    if e.kind == "INPUT" and e.show_value and found:
+        cx, cy = reg(e.x + e.w * 0.5, e.y + e.h * 0.5)
+        lab = e.show_label and e.name
+        _text_mid(cx, cy - (8.0 if lab else 0.0),
+                  _value_str(e, _elem_value(sc, s, e)),
+                  (0.95, 0.95, 0.6, k))
     if not found and e.mapping:
-        _text_mid(x1 - 8, y1 - 8, "?", (1, 0.4, 0.3, 1))
-    _draw_selection(selected, x0, y0, x1, y1)
+        qx, qy = reg(e.x + e.w, e.y + e.h)
+        _text_mid(qx - 8, qy - 8, "?", (1, 0.4, 0.3, 1))
+    _draw_selection_poly(selected, e, v2d)
+
+
+_STEM = 28.0
+_HIT = 9.0
+
+
+def _handles(e, v2d):
+    """Where the handles of a selected element are, in the region: the four
+    corners (C0..C3), SHEAR (middle of the top edge), ROT (on a stem beyond
+    it) and the two flip icons beside the element."""
+    m = _elem_mat(e)
+
+    def reg(px, py):
+        return tuple(v2d.view_to_region(*_xf(e, px, py, m), clip=False))
+
+    cs = [reg(*c) for c in ((e.x, e.y), (e.x + e.w, e.y),
+                            (e.x + e.w, e.y + e.h), (e.x, e.y + e.h))]
+    out = {"C%d" % k: p for k, p in enumerate(cs)}
+    top = reg(e.x + e.w * 0.5, e.y + e.h)
+    ux, uy = _unit(m[1], m[3])
+    out["ROT"] = (top[0] + ux * _STEM, top[1] + uy * _STEM)
+    out["TOP"] = top
+    if e.kind not in _TEXTY:
+        out["SHEAR"] = top
+    right = max(p[0] for p in cs)
+    mid = (max(p[1] for p in cs) + min(p[1] for p in cs)) * 0.5
+    x0 = right + 30.0
+    if e.kind not in _TEXTY:
+        out["FLIPX"] = (x0, mid + 17.0)
+        out["FLIPY"] = (x0, mid - 17.0)
+        x0 += 34.0
+    out["ZTOP"] = (x0, mid + 17.0)              # where it sits in the stack
+    out["ZUP"] = (x0 + 34.0, mid + 17.0)
+    out["ZDOWN"] = (x0, mid - 17.0)
+    out["ZBOTTOM"] = (x0 + 34.0, mid - 17.0)
+    return out
+
+
+def _arrow_tri(cx, cy, dx, dy, r, col):
+    """A small triangle at (cx, cy) pointing along (dx, dy)."""
+    px, py = -dy, dx
+    _fan([(cx + dx * r, cy + dy * r), (cx - dx * r * 0.2 + px * r,
+                                       cy - dy * r * 0.2 + py * r),
+          (cx - dx * r * 0.2 - px * r, cy - dy * r * 0.2 - py * r)], col)
+
+
+def _draw_handles(e, v2d):
+    h = _handles(e, v2d)
+    orange = (1.0, 0.65, 0.2, 1.0)
+    dark = (0.1, 0.1, 0.1, 1.0)
+    for name in ("C0", "C1", "C2", "C3"):
+        hx, hy = h[name]
+        _quad(hx - 5, hy - 5, hx + 5, hy + 5, dark)
+        _quad(hx - 4, hy - 4, hx + 4, hy + 4, orange)
+    tx, ty = h["TOP"]
+    rx, ry = h["ROT"]
+    _strip(_strip_pts([(tx, ty), (rx, ry)], 1.5, False), orange)
+    _ellipse(rx, ry, 7.0, 7.0, dark)
+    _ellipse(rx, ry, 5.5, 5.5, orange)
+    if "SHEAR" in h:
+        sx, sy = h["SHEAR"]
+        _fan([(sx - 8, sy), (sx, sy + 6), (sx + 8, sy), (sx, sy - 6)], dark)
+        _fan([(sx - 6.5, sy), (sx, sy + 4.5), (sx + 6.5, sy),
+              (sx, sy - 4.5)], (1.0, 1.0, 1.0, 1.0))
+    for name, on, horiz in (("FLIPX", e.flip_x, True),
+                            ("FLIPY", e.flip_y, False)):
+        if name not in h:
+            continue
+        fx, fy = h[name]
+        _icon_box(fx, fy, on)
+        w = (1.0, 1.0, 1.0, 1.0) if on else (0.85, 0.85, 0.88, 1.0)
+        if horiz:
+            _quad(fx - 8, fy - 1.5, fx + 8, fy + 1.5, w)
+            _arrow_tri(fx - 8, fy, -1, 0, 6, w)
+            _arrow_tri(fx + 8, fy, 1, 0, 6, w)
+        else:
+            _quad(fx - 1.5, fy - 8, fx + 1.5, fy + 8, w)
+            _arrow_tri(fx, fy - 8, 0, -1, 6, w)
+            _arrow_tri(fx, fy + 8, 0, 1, 6, w)
+    w = (0.85, 0.85, 0.88, 1.0)
+    for name, up, bar in (("ZTOP", True, True), ("ZUP", True, False),
+                          ("ZDOWN", False, False), ("ZBOTTOM", False, True)):
+        fx, fy = h[name]
+        _icon_box(fx, fy, False)
+        d = 1 if up else -1
+        _arrow_tri(fx, fy - d * (2 if bar else 0), 0, d, 6, w)
+        if bar:
+            _quad(fx - 6, fy + d * 7 - 1.5, fx + 6, fy + d * 7 + 1.5, w)
+
+
+def _icon_box(fx, fy, on):
+    """The square behind a button next to the selected element."""
+    _quad(fx - 14, fy - 14, fx + 14, fy + 14, (0.1, 0.1, 0.1, 1.0))
+    _quad(fx - 13, fy - 13, fx + 13, fy + 13,
+          (1.0, 0.65, 0.2, 1.0) if on else (0.30, 0.30, 0.33, 1.0))
+
+
+def _socket_pos(e, v2d):
+    """Region position of the connection dot of an element: the output of an
+    input element (right), the input of a Value text (left)."""
+    m = _elem_mat(e)
+    if e.kind == "VALUE":
+        x, y = _xf(e, e.x, e.y + e.h * 0.5, m)
+        p = v2d.view_to_region(x, y, clip=False)
+        return p[0] - 10.0, p[1]
+    x, y = _xf(e, e.x + e.w, e.y + e.h * 0.5, m)
+    p = v2d.view_to_region(x, y, clip=False)
+    return p[0] + 10.0, p[1]
+
+
+def _wire_ctrl(s, e, v2d):
+    """Region positions of the handles of the wire into a Value text."""
+    src = _src_elem(s, e)
+    if src is None:
+        return []
+    return _uv_points(_centre_pos(src, v2d), _centre_pos(e, v2d),
+                      e.wire_handles)
+
+
+def _centre_pos(e, v2d):
+    """Region position of the middle of an element (where wires end)."""
+    return tuple(v2d.view_to_region(e.x + e.w * 0.5, e.y + e.h * 0.5,
+                                    clip=False))
+
+
+def _has_sockets(s, e, has_value):
+    return e.kind == "VALUE" or (e.kind == "INPUT" and has_value)
+
+
+def _wire(p0, p1, th, col):
+    """A straight connecting line (handles bend it, see _spline)."""
+    _strip(_strip_pts([p0, p1], th, False), col)
+
+
+_link = {"on": False, "a": (0.0, 0.0), "b": (0.0, 0.0), "out": True}
+_hover = {"idx": -1}
+
+
+def _hover_for(s, v2d, mx, my):
+    """The element whose connection dot should show: the one under the
+    mouse, or whose dot is next to it. Elements that are locked (or on a
+    locked tab) never show it."""
+    uid = _tab_uid(s)
+    if uid == 0 or _tab_locked(s):
+        return -1
+    hv = any(x.kind == "VALUE" and x.tab == uid for x in s.vis_elems)
+    if not hv:
+        return -1
+    ok = [i for i, x in enumerate(s.vis_elems)
+          if x.tab == uid and x.visible and _elem_visible(s, x)
+          and not _bank_locked(s, x.bank) and _has_sockets(s, x, hv)]
+    for i in ok:
+        sx, sy = _socket_pos(s.vis_elems[i], v2d)
+        if math.hypot(mx - sx, my - sy) <= 16.0:
+            return i
+    scale = abs(v2d.view_to_region(1.0, 0.0, clip=False)[0]
+                - v2d.view_to_region(0.0, 0.0, clip=False)[0]) or 1.0
+    j = _hit_elem(s, uid, *v2d.region_to_view(mx, my), tol=4.0 / scale)
+    return j if j in ok else -1
+
+
+def _draw_selection_poly(selected, e, v2d):
+    """The outline of the selected element, however it is turned, with a
+    handle on each corner to resize from."""
+    if not selected:
+        return
+    pts = [tuple(v2d.view_to_region(x, y, clip=False))
+           for x, y in _corners(e)]
+    _strip(_strip_pts(pts, 2.0, True), (1.0, 0.65, 0.2, 1.0))
+    _draw_handles(e, v2d)
 
 
 def _draw_selection(selected, x0, y0, x1, y1):
@@ -1091,7 +1613,7 @@ def _draw_selection(selected, x0, y0, x1, y1):
         _quad(x1 - 8, y0 - 2, x1 + 4, y0 + 10, (1.0, 0.65, 0.2, 1.0))
 
 
-def _draw_text_elem(e, x0, y0, x1, y1, edit=None):
+def _draw_text_elem(e, x0, y0, x1, y1, edit=None, rot=0.0, shown=None):
     """A label or text block: wrapped to the box, from its top edge. While
     it is being edited (`edit`) the typed text and a caret are shown."""
     scale = (x1 - x0) / e.w if e.w > 0 else 1.0
@@ -1101,7 +1623,8 @@ def _draw_text_elem(e, x0, y0, x1, y1, edit=None):
         blf.size(0, size)
         return blf.dimensions(0, t)[0]
 
-    buf = edit["buf"] if edit else _norm(e.text)
+    buf = edit["buf"] if edit else (_norm(e.text) if shown is None
+                                     else shown)
     ranges = _wrap_ranges(buf, x1 - x0, measure)
     col = (*tuple(e.text_color), 1.0)
     ck, co = _caret_line(ranges, edit["cur"]) if edit else (-1, 0)
@@ -1109,17 +1632,29 @@ def _draw_text_elem(e, x0, y0, x1, y1, edit=None):
         _quad(x0, y0, x1, y1, (0.0, 0.0, 0.0, 0.35))
         _frame(x0, y0, x1, y1, (1.0, 0.65, 0.2, 0.9), 1.0)
     y = y1 - size
+    r = math.radians(rot)
+    cr, sr = math.cos(r), math.sin(r)
+    mx, my = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+    if rot:
+        blf.enable(0, blf.ROTATION)
+        blf.rotation(0, r)
     for k, (a, b) in enumerate(ranges):
         line = buf[a:b]
         w = measure(line)
         x = (x0 if e.align == "LEFT" else
              x1 - w if e.align == "RIGHT" else (x0 + x1 - w) * 0.5)
-        _text(x, y, line, col, size)
+        px, py = x, y
+        if rot:
+            dx, dy = x - mx, y - my
+            px, py = mx + cr * dx - sr * dy, my + sr * dx + cr * dy
+        _text(px, py, line, col, size)
         if k == ck:
             cx = x + measure(buf[a:a + co])
             _quad(cx, y - size * 0.2, cx + 1.5, y + size * 0.95,
                   (1.0, 1.0, 1.0, 1.0))
         y -= size * 1.3
+    if rot:
+        blf.disable(0, blf.ROTATION)
 
 
 def _draw_grid(v2d, w, h):
@@ -1148,40 +1683,47 @@ def _draw_grid(v2d, w, h):
     _quad(0, oy - 0.5, w, oy + 0.5, (1.0, 1.0, 1.0, 0.09))
 
 
+def _draw_chip(rect, label, img, font, pos, col, on, alpha, accent_top):
+    """One tab: a coloured stripe on the left, the picture and the label."""
+    x0, y0, x1, y1 = rect
+    base = col if col is not None else (0.45, 0.45, 0.5)
+    _quad(x0, y0, x1, y1, (*_mix((0.15, 0.15, 0.17), base,
+                                 0.5 if on else 0.2), 1.0))
+    if col is not None:
+        _quad(x0, y0, x0 + 8, y1, (*col, alpha))
+    if on:
+        if accent_top:
+            _frame(x0, y0, x1, y1, (*base, 1.0), 2.0)
+        else:
+            _quad(x0, y0, x1, y0 + 3, (*base, 1.0))
+    tx, ty, r = _chip_parts(x0, y0, x1, y1, label, img is not None, font, pos)
+    if img is not None and r is not None:
+        gpu.state.blend_set("ALPHA_PREMULT")
+        _image(img, *_fit_rect(*r, img.size[0], img.size[1]), alpha)
+        gpu.state.blend_set("ALPHA")
+    _text(tx, ty, label, (0.95, 0.95, 0.97, alpha if on else alpha * 0.7), font)
+
+
 def _draw_tabs(s, w, h):
     tabs, plus, chips = _layout(w, h, s)
+    pos = s.vis_label_pos
     for i, x0, y0, x1, y1 in tabs:
         t = s.vis_tabs[i]
         on = i == s.vis_active_tab
-        base = _bank_color(s, t.bank) if t.bank else (0.45, 0.45, 0.5)
-        _quad(x0, y0, x1, y1, (*_mix((0.16, 0.16, 0.18), base, 0.55 if on
-                                     else 0.25), 1.0))
-        if on:
-            _quad(x0, y0, x1, y0 + 3, (*base, 1.0))
-        tx = x0 + 9
-        if t.bank:
-            _quad(x0 + 6, y0 + 7, x0 + 16, y1 - 7, (*base, 1.0))
-            tx = x0 + 21
-        _text(tx, y0 + 7, t.name, (0.95, 0.95, 0.97, 1.0 if on else 0.7))
-        if t.lock:                              # a small padlock
+        _draw_chip((x0, y0, x1, y1), _tab_label(t), _tab_icon(t),
+                   s.vis_tab_font, pos, _tab_color(s, t), on, 1.0, False)
+        if t.lock:                              # a small padlock, top right
             lc = (0.95, 0.95, 0.97, 1.0 if on else 0.7)
-            _quad(x1 - 15, y0 + 6, x1 - 6, y0 + 14, lc)
-            _frame(x1 - 14, y0 + 13, x1 - 7, y0 + 19, lc, 1.5)
+            _quad(x1 - 15, y1 - 14, x1 - 6, y1 - 6, lc)
+            _frame(x1 - 14, y1 - 21, x1 - 7, y1 - 14, lc, 1.5)
     _quad(*plus[:2], *plus[2:], (0.16, 0.16, 0.18, 1.0))
-    _text_centred((plus[0] + plus[2]) * 0.5, plus[1] + 6, "+",
-                  (0.9, 0.9, 0.92, 1.0))
+    _text_centred((plus[0] + plus[2]) * 0.5, (plus[1] + plus[3]) * 0.5 - 7,
+                  "+", (0.9, 0.9, 0.92, 1.0))
     for b, x0, y0, x1, y1 in chips:
-        on = b == s.active_bank
-        muted = bool(s.muted_banks & (1 << (b - 1)))
-        col = _bank_color(s, b)
-        a = 0.45 if muted else 1.0
-        _quad(x0, y0, x1, y1, (*_mix((0.14, 0.14, 0.16), col,
-                                     0.5 if on else 0.18), 1.0))
-        _quad(x0, y0, x0 + 8, y1, (*col, a))
-        if on:
-            _frame(x0, y0, x1, y1, (*col, 1.0), 2.0)
-        _text(x0 + 14, y0 + 7, _bank_name(s, b),
-              (0.95, 0.95, 0.97, 0.45 if muted else 1.0))
+        muted = _bank_muted(s, b)
+        _draw_chip((x0, y0, x1, y1), _bank_label(s, b), _bank_icon(s, b),
+                   s.vis_bank_font, pos, _bank_color(s, b),
+                   b == s.active_bank, 0.45 if muted else 1.0, True)
 
 
 @_guarded("the controller view")
@@ -1205,11 +1747,49 @@ def _draw_view():
         uid = _tab_uid(s)
         sel = s.vis_active_elem
         shown = 0
+        has_value = any(x.kind == "VALUE" and x.tab == uid
+                        for x in s.vis_elems)
+        scale0 = abs(v2d.view_to_region(1.0, 0.0, clip=False)[0]
+                     - v2d.view_to_region(0.0, 0.0, clip=False)[0]) or 1.0
+        if has_value:
+            for x in s.vis_elems:
+                if (x.kind == "VALUE" and x.tab == uid and x.visible
+                        and x.source_eid):
+                    src = _src_elem(s, x)
+                    if (src is not None and src.visible
+                            and _elem_visible(s, src)
+                            and _elem_visible(s, x)):
+                        a, b = _centre_pos(src, v2d), _centre_pos(x, v2d)
+                        th = max(1.0, x.wire_thickness * scale0)
+                        col = (*tuple(x.wire_color), 0.95)
+                        if len(x.wire_handles):
+                            _strip(_strip_pts(_spline(
+                                [a] + _uv_points(a, b, x.wire_handles)
+                                + [b]), th, False), col)
+                        else:
+                            _wire(a, b, th, col)
         for i, e in enumerate(s.vis_elems):
-            if e.tab == uid:
+            if (e.tab == uid and e.visible
+                    and (_elem_visible(s, e) or i == sel)):
                 _draw_elem(sc, s, e, v2d, i == sel,
                            _ed["on"] and i == _ed["idx"])
                 shown += 1
+        for xi, x in enumerate(s.vis_elems):
+            if (x.tab == uid and x.visible and _elem_visible(s, x)
+                    and not _elem_locked(s, x)
+                    and _has_sockets(s, x, has_value)
+                    and (xi == _hover["idx"]
+                         or (_link["on"] and (x.kind == "VALUE")
+                             == _link["out"]))):
+                sx, sy = _socket_pos(x, v2d)
+                _ellipse(sx, sy, 6.0, 6.0, (0.1, 0.1, 0.1, 1.0))
+                _ellipse(sx, sy, 4.5, 4.5,
+                         (0.45, 0.85, 0.5, 1.0) if x.kind == "VALUE"
+                         else (0.55, 0.7, 1.0, 1.0))
+        if _link["on"]:
+            a, b = _link["a"], _link["b"]
+            _wire(*((a, b) if _link["out"] else (b, a)), 2.5,
+                  (1.0, 0.85, 0.4, 0.9))
         if shown == 0:
             _text_centred(w * 0.5, h * 0.5,
                           "Empty tab: open the sidebar (N) and add elements",
@@ -1303,8 +1883,11 @@ class JOYDRIVER_OT_vis_item(Operator):
                                 ("REMOVE", "Remove", "Remove the selected one"),
                                 ("DUP", "Duplicate", "Duplicate the "
                                                      "selected one"),
+                                ("TOP", "Move to Top", "Move to the top"),
                                 ("UP", "Move Up", "Move up"),
-                                ("DOWN", "Move Down", "Move down")],
+                                ("DOWN", "Move Down", "Move down"),
+                                ("BOTTOM", "Move to Bottom",
+                                 "Move to the bottom")],
                          options={"HIDDEN"})
 
     @classmethod
@@ -1312,7 +1895,9 @@ class JOYDRIVER_OT_vis_item(Operator):
         names = {"TAB": "tab", "ELEM": "element", "LAYER": "picture"}
         verbs = {"ADD": "Add a new", "REMOVE": "Remove the selected",
                  "DUP": "Duplicate the selected", "UP": "Move up the selected",
-                 "DOWN": "Move down the selected"}
+                 "DOWN": "Move down the selected",
+                 "TOP": "Move to the top the selected",
+                 "BOTTOM": "Move to the bottom the selected"}
         return "%s %s" % (verbs.get(props.action, ""),
                           names.get(props.kind, ""))
 
@@ -1356,17 +1941,39 @@ class JOYDRIVER_OT_vis_add_text(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     block: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
+    value: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
 
     @classmethod
     def description(cls, context, props):
-        return ("Add a block of text (wraps to its box) to this tab"
+        return ("Add a text that shows the output value of an input element "
+                "(connect them by dragging between the dots)" if props.value
+                else "Add a block of text (wraps to its box) to this tab"
                 if props.block else "Add a one-line label to this tab")
 
     def execute(self, context):
         msg = _add_text(context.scene.joydriver, _view_centre(context),
-                        self.block)
+                        self.block, self.value)
         if msg:
             self.report({"WARNING"}, msg)
+        vis_dirty()
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_vis_unlink(Operator):
+    bl_idname = "joydriver.vis_unlink"
+    bl_label = "Disconnect"
+    bl_description = "Disconnect this Value text from its input element"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        s = context.scene.joydriver
+        i = s.vis_active_elem
+        return 0 <= i < len(s.vis_elems) and s.vis_elems[i].source_eid != 0
+
+    def execute(self, context):
+        s = context.scene.joydriver
+        s.vis_elems[s.vis_active_elem].source_eid = 0
         vis_dirty()
         return {"FINISHED"}
 
@@ -1396,6 +2003,73 @@ class JOYDRIVER_OT_vis_add_image(Operator):
             self.report({"WARNING"}, msg)
         vis_dirty()
         return {"FINISHED"}
+
+
+def _drop_pos(context, event):
+    """Where a dropped file landed, in view space."""
+    r = context.region
+    if r is not None and r.type == "WINDOW" and event is not None:
+        try:
+            return tuple(r.view2d.region_to_view(event.mouse_region_x,
+                                                 event.mouse_region_y))
+        except Exception:  # noqa: BLE001
+            pass
+    return _view_centre(context)
+
+
+class JOYDRIVER_OT_vis_drop_image(Operator):
+    bl_idname = "joydriver.vis_drop_image"
+    bl_label = "Add Dropped Images"
+    bl_description = "Add the dropped picture files to this tab"
+    bl_options = {"REGISTER", "UNDO", "INTERNAL"}
+
+    directory: StringProperty(subtype="DIR_PATH", options={"SKIP_SAVE"})
+    files: CollectionProperty(type=getattr(bpy.types, "OperatorFileListElement", None),
+                              options={"SKIP_SAVE"})
+    filepath: StringProperty(subtype="FILE_PATH", options={"SKIP_SAVE"})
+    pos: FloatVectorProperty(size=2, options={"HIDDEN", "SKIP_SAVE"})
+    placed: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        self.pos = _drop_pos(context, event)
+        self.placed = True
+        return self.execute(context)
+
+    def execute(self, context):
+        import os
+        s = context.scene.joydriver
+        paths = ([os.path.join(self.directory, f.name) for f in self.files]
+                 if self.files else [self.filepath])
+        paths = [p for p in paths if p]
+        if not paths:
+            return {"CANCELLED"}
+        x, y = tuple(self.pos) if self.placed else _view_centre(context)
+        added = 0
+        for k, p in enumerate(paths):
+            msg = _add_image(s, p, (x + 20.0 * k, y - 20.0 * k))
+            if msg:
+                self.report({"WARNING"}, msg)
+                break
+            added += 1
+        vis_dirty()
+        return {"FINISHED"} if added else {"CANCELLED"}
+
+
+_FileHandler = getattr(bpy.types, "FileHandler", None)
+if _FileHandler is not None:
+    class JOYDRIVER_FH_image(_FileHandler):
+        bl_idname = "JOYDRIVER_FH_image"
+        bl_label = "BlendJoy Controller View Images"
+        bl_import_operator = "joydriver.vis_drop_image"
+        bl_file_extensions = ".png;.jpg;.jpeg;.svg"
+
+        @classmethod
+        def poll_drop(cls, context):
+            r = context.region
+            return _is_view(context) and r is not None and r.type == "WINDOW"
+    _DROP_CLASSES = (JOYDRIVER_OT_vis_drop_image, JOYDRIVER_FH_image)
+else:
+    _DROP_CLASSES = (JOYDRIVER_OT_vis_drop_image,)
 
 
 class JOYDRIVER_OT_copy_element_driver(Operator):
@@ -1448,7 +2122,10 @@ class JOYDRIVER_MT_view_elem(Menu):
         for action, text, icon in (("DUP", "Duplicate", "DUPLICATE"),
                                    ("REMOVE", "Remove", "X")):
             row = layout.row()
-            row.enabled = not _tab_locked(s)
+            sel = s.vis_active_elem
+            row.enabled = not (_tab_locked(s) or (
+                0 <= sel < len(s.vis_elems)
+                and _bank_locked(s, s.vis_elems[sel].bank)))
             op = row.operator("joydriver.vis_item", text=text, icon=icon)
             op.kind, op.action = "ELEM", action
 
@@ -1474,16 +2151,17 @@ class JOYDRIVER_OT_view_edit_text(Operator):
                       *v2d.region_to_view(event.mouse_region_x,
                                           event.mouse_region_y),
                       tol=8.0 / scale)
-        if i < 0 or s.vis_elems[i].kind not in ("TEXT", "INPUT"):
+        if i < 0 or s.vis_elems[i].kind not in ("TEXT", "VALUE", "INPUT"):
             return {"PASS_THROUGH"}
         s.vis_active_elem = i
-        if _tab_locked(s):
-            self.report({"WARNING"}, _LOCKED)
+        if _elem_locked(s, s.vis_elems[i]):
+            self.report({"WARNING"}, _LOCKED if _tab_locked(s)
+                        else _LOCKED_BANK)
             return {"FINISHED"}
         e = s.vis_elems[i]
-        buf = _norm(e.text) if e.kind == "TEXT" else e.name
+        buf = _norm(e.text) if e.kind in _TEXTY else e.name
         _ed.update(on=True, idx=i, buf=buf, cur=len(buf),
-                   multi=e.kind == "TEXT")
+                   multi=e.kind in _TEXTY)
         context.window_manager.modal_handler_add(self)
         context.area.tag_redraw()
         return {"RUNNING_MODAL"}
@@ -1491,9 +2169,10 @@ class JOYDRIVER_OT_view_edit_text(Operator):
     def _finish(self, context, commit):
         s = context.scene.joydriver
         i = _ed["idx"]
-        if commit and 0 <= i < len(s.vis_elems) and not _tab_locked(s):
+        if (commit and 0 <= i < len(s.vis_elems)
+                and not _elem_locked(s, s.vis_elems[i])):
             e = s.vis_elems[i]
-            if e.kind == "TEXT":
+            if e.kind in _TEXTY:
                 e.text = _ed["buf"].replace("\n", "\\n")
                 e.name = _ed["buf"].replace("\n", " ")
             else:
@@ -1655,10 +2334,11 @@ class JOYDRIVER_OT_vis_add_box(Operator):
 class JOYDRIVER_OT_vis_add_line(Operator):
     bl_idname = "joydriver.vis_add_line"
     bl_label = "Add Line"
-    bl_description = "Add a line, an arrow or a curve to this tab"
+    bl_description = ("Add a line to this tab (arrowheads and curve handles "
+                      "are in its settings)")
     bl_options = {"REGISTER", "UNDO"}
 
-    style: EnumProperty(items=[("LINE", "Line", ""), ("ARROW", "Arrow", "")],
+    style: EnumProperty(items=[("LINE", "Line", "")],
                         options={"HIDDEN", "SKIP_SAVE"})
 
     def execute(self, context):
@@ -1676,8 +2356,14 @@ class JOYDRIVER_OT_bank_edit(Operator):
     bl_description = "Rename a bank and change its colour"
     bl_options = {"REGISTER", "UNDO"}
 
-    bank: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+    bank: IntProperty(min=0, options={"HIDDEN", "SKIP_SAVE"})
     name: StringProperty(name="Name")
+    label: StringProperty(
+        name="Label",
+        description="Text on the bank's tab in the controller view; empty "
+                    "shows the name")
+    icon: StringProperty(name="Icon", subtype="FILE_PATH",
+                         description="PNG, JPG or SVG shown on the tab")
     color: FloatVectorProperty(name="Colour", subtype="COLOR_GAMMA", size=3,
                                min=0.0, max=1.0, default=(0.6, 0.6, 0.62))
 
@@ -1685,21 +2371,43 @@ class JOYDRIVER_OT_bank_edit(Operator):
         info = _bank_entry(context.scene.joydriver, self.bank)
         if info is None:
             return {"CANCELLED"}
-        self.name = info.name
+        self.name, self.label, self.icon = info.name, info.label, info.icon
         self.color = tuple(info.color)
-        return context.window_manager.invoke_props_dialog(self, width=260)
+        return context.window_manager.invoke_props_dialog(self, width=300)
 
     def draw(self, context):
-        self.layout.prop(self, "name", placeholder="Bank %d" % self.bank)
-        self.layout.prop(self, "color")
+        if self.bank:
+            self.layout.prop(self, "name", placeholder="Bank %d" % self.bank)
+        self.layout.prop(self, "label",
+                         placeholder="Same as the name" if self.bank
+                         else "All")
+        self.layout.prop(self, "icon")
+        if self.bank:
+            self.layout.prop(self, "color")
 
     def execute(self, context):
         info = _bank_entry(context.scene.joydriver, self.bank)
         if info is not None:
-            info.name = self.name
-            info.color = self.color
+            if self.bank:
+                info.name = self.name
+                info.color = self.color
+            info.label = self.label
+            info.icon = self.icon
             vis_dirty()
         return {"FINISHED"}
+
+
+_dialog_bank_cache = []
+
+
+def _dialog_bank_items(self, context):
+    """Bank choices for the tab dialog: All, then every bank by name."""
+    s = context.scene.joydriver
+    items = [("0", "All", "Not tied to a bank")]
+    for n in range(1, max(s.bank_count, 1) + 1):
+        items.append((str(n), _bank_name(s, n), "Tied to this bank"))
+    _dialog_bank_cache[:] = items
+    return items
 
 
 class JOYDRIVER_OT_tab_edit(Operator):
@@ -1710,8 +2418,15 @@ class JOYDRIVER_OT_tab_edit(Operator):
 
     index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
     name: StringProperty(name="Name")
-    bank: IntProperty(name="Bank", min=0)
+    bank: EnumProperty(name="Bank", items=_dialog_bank_items)
     device: IntProperty(name="Device", min=0)
+    label: StringProperty(name="Label",
+                          description="Text on the tab; empty shows the name")
+    icon: StringProperty(name="Icon", subtype="FILE_PATH",
+                         description="PNG, JPG or SVG shown on the tab")
+    use_color: BoolProperty(name="Custom Colour", default=False)
+    color: FloatVectorProperty(name="Colour", subtype="COLOR_GAMMA", size=3,
+                               min=0.0, max=1.0, default=(0.45, 0.45, 0.5))
 
     def invoke(self, context, event):
         s = context.scene.joydriver
@@ -1721,27 +2436,126 @@ class JOYDRIVER_OT_tab_edit(Operator):
         if t.lock:
             self.report({"WARNING"}, _LOCKED)
             return {"CANCELLED"}
-        self.name, self.bank, self.device = t.name, t.bank, t.device
-        return context.window_manager.invoke_props_dialog(self, width=260)
+        self.name, self.bank, self.device = t.name, str(t.bank), t.device
+        self.label, self.icon = t.label, t.icon
+        self.use_color, self.color = t.use_color, tuple(t.color)
+        return context.window_manager.invoke_props_dialog(self, width=300)
 
     def draw(self, context):
         self.layout.prop(self, "name")
+        self.layout.prop(self, "label", placeholder="Same as the name")
+        self.layout.prop(self, "icon")
         self.layout.prop(self, "bank")
         self.layout.prop(self, "device")
+        row = self.layout.row(align=True)
+        row.prop(self, "use_color")
+        sub = row.row()
+        sub.active = self.use_color
+        sub.prop(self, "color", text="")
 
     def execute(self, context):
         s = context.scene.joydriver
         if 0 <= self.index < len(s.vis_tabs):
             t = s.vis_tabs[self.index]
-            t.name, t.bank, t.device = self.name, self.bank, self.device
+            t.name, t.bank, t.device = self.name, int(self.bank), self.device
+            t.label, t.icon = self.label, self.icon
+            t.use_color, t.color = self.use_color, self.color
             vis_dirty()
         return {"FINISHED"}
+
+
+def _rot_for(e, vx, vy, snap=0.0):
+    """The rotation (degrees) that points the rotate handle at (vx, vy)."""
+    cx, cy = e.x + e.w * 0.5, e.y + e.h * 0.5
+    if e.kind in _TEXTY:
+        phi = 90.0
+    else:
+        fy = -1.0 if e.flip_y else 1.0
+        phi = math.degrees(math.atan2(fy, math.tan(math.radians(e.shear))
+                                      * fy))
+    r = math.degrees(math.atan2(vy - cy, vx - cx)) - phi
+    r = (r + 180.0) % 360.0 - 180.0
+    if snap > 0.0:
+        r = round(r / snap) * snap
+    return max(-360.0, min(360.0, r))
+
+
+def _shear_for(e, vx, vy):
+    """The shear (degrees) that puts the shear handle on the ray from the
+    centre through (vx, vy)."""
+    cx, cy = e.x + e.w * 0.5, e.y + e.h * 0.5
+    r = math.radians(e.rot)
+    dx, dy = vx - cx, vy - cy
+    ux = math.cos(r) * dx + math.sin(r) * dy
+    uy = -math.sin(r) * dx + math.cos(r) * dy
+    if abs(uy) < 1e-6:
+        return e.shear
+    return max(-80.0, min(80.0, math.degrees(math.atan(ux / uy))))
+
+
+def _ensure_eid(s, e):
+    if not e.eid:
+        e.eid = s.vis_next_eid
+        s.vis_next_eid += 1
+    return e.eid
+
+
+def _connect(s, src, dst):
+    """Make the Value text `dst` read the input element `src`."""
+    if src.kind != "INPUT" or dst.kind != "VALUE":
+        return False
+    dst.source_eid = _ensure_eid(s, src)
+    return True
 
 
 class JOYDRIVER_OT_view_press(Operator):
     bl_idname = "joydriver.view_press"
     bl_label = "Controller View Click"
     bl_options = {"REGISTER", "UNDO", "BLOCKING"}
+
+    def _link_modal(self, context, event, s, e):
+        r = context.region
+        mx, my = event.mouse_region_x, event.mouse_region_y
+        if event.type in {"ESC", "RIGHTMOUSE"}:
+            _link["on"] = False
+            context.area.tag_redraw()
+            return {"CANCELLED"}
+        if event.type == "MOUSEMOVE":
+            _link["b"] = (mx, my)
+            context.area.tag_redraw()
+        elif event.type == "LEFTMOUSE" and event.value == "RELEASE":
+            _link["on"] = False
+            uid = _tab_uid(s)
+            v2d = r.view2d
+            scale = abs(v2d.view_to_region(1.0, 0.0, clip=False)[0]
+                        - v2d.view_to_region(0.0, 0.0, clip=False)[0]) or 1.0
+            j = -1
+            hv = True
+            for k, x in enumerate(s.vis_elems):       # a dot close by
+                if (k != self._idx and x.tab == uid and x.visible
+                        and _elem_visible(s, x) and not _elem_locked(s, x)
+                        and _has_sockets(s, x, hv)
+                        and (x.kind == "VALUE") == self._from_out):
+                    sx, sy = _socket_pos(x, v2d)
+                    if math.hypot(mx - sx, my - sy) <= 16.0:
+                        j = k
+                        break
+            if j < 0:                                  # or the body
+                j = _hit_elem(s, uid, *v2d.region_to_view(mx, my),
+                              tol=8.0 / scale)
+            if j == self._idx or (j >= 0 and _elem_locked(s, s.vis_elems[j])):
+                j = -1
+            if self._from_out:
+                if j >= 0:
+                    _connect(s, e, s.vis_elems[j])
+            elif j >= 0:
+                _connect(s, s.vis_elems[j], e)
+            elif not _elem_locked(s, e):
+                e.source_eid = 0                       # dropped in the air
+            vis_dirty()
+            context.area.tag_redraw()
+            return {"FINISHED"}
+        return {"RUNNING_MODAL"}
 
     @classmethod
     def poll(cls, context):
@@ -1778,7 +2592,8 @@ class JOYDRIVER_OT_view_press(Operator):
         scale = abs(v2d.view_to_region(1.0, 0.0, clip=False)[0]
                     - v2d.view_to_region(0.0, 0.0, clip=False)[0]) or 1.0
         if (not locked and 0 <= sel < len(s.vis_elems)
-                and s.vis_elems[sel].tab == uid):
+                and s.vis_elems[sel].tab == uid
+                and not _elem_locked(s, s.vis_elems[sel])):
             e = s.vis_elems[sel]
             if e.kind == "LINE":
                 for name, (hx, hy) in _line_handles(e).items():
@@ -1787,13 +2602,69 @@ class JOYDRIVER_OT_view_press(Operator):
                         self._mode = "H_" + name
                         self._idx = sel
                         break
-            else:
-                ax, ay = v2d.view_to_region(e.x, e.y, clip=False)
-                bx, by = v2d.view_to_region(e.x + e.w, e.y + e.h, clip=False)
-                hx, hy = max(ax, bx), min(ay, by)
-                if hx - 10 <= mx <= hx + 5 and hy - 5 <= my <= hy + 10:
-                    self._mode = "RESIZE"
+            elif e.visible:
+                hs = _handles(e, v2d)
+                for name in ("FLIPX", "FLIPY", "ZTOP", "ZUP", "ZDOWN",
+                             "ZBOTTOM", "ROT", "SHEAR",
+                             "C0", "C1", "C2", "C3"):
+                    if name not in hs:
+                        continue
+                    rx, ry = hs[name]
+                    reach = 14.0 if name[0] in "FZ" else _HIT
+                    if abs(mx - rx) > reach or abs(my - ry) > reach:
+                        continue
+                    if name[0] == "Z":              # where it sits in the stack
+                        msg = _elem_action(s, name[1:], (0.0, 0.0))
+                        if msg:
+                            self.report({"WARNING"}, msg)
+                        vis_dirty()
+                        context.area.tag_redraw()
+                        return {"FINISHED"}
+                    if name in ("FLIPX", "FLIPY"):
+                        if name == "FLIPX":
+                            e.flip_x = not e.flip_x
+                        else:
+                            e.flip_y = not e.flip_y
+                        context.area.tag_redraw()
+                        return {"FINISHED"}
                     self._idx = sel
+                    if name in ("ROT", "SHEAR"):
+                        self._mode = name
+                    else:
+                        corners = _corners(e)
+                        k = int(name[1])
+                        self._mode = "RESIZE"
+                        self._corner = k
+                        self._anchor = corners[(k + 2) % 4]
+                    break
+        if (not self._mode and not locked and 0 <= sel < len(s.vis_elems)
+                and s.vis_elems[sel].tab == uid
+                and s.vis_elems[sel].kind == "VALUE"
+                and not _elem_locked(s, s.vis_elems[sel])):
+            for k, (hx, hy) in enumerate(_wire_ctrl(s, s.vis_elems[sel],
+                                                    v2d)):
+                if abs(mx - hx) <= _HIT and abs(my - hy) <= _HIT:
+                    self._mode = "WH"
+                    self._idx = sel
+                    self._widx = k
+                    break
+        if not self._mode and not locked:
+            hv = any(x.kind == "VALUE" and x.tab == uid
+                     for x in s.vis_elems)
+            for i, x in enumerate(s.vis_elems):
+                if (x.tab != uid or not x.visible
+                        or not _elem_visible(s, x)
+                        or _elem_locked(s, x)
+                        or not _has_sockets(s, x, hv)):
+                    continue
+                sx, sy = _socket_pos(x, v2d)
+                if math.hypot(mx - sx, my - sy) <= _HIT + 1:
+                    self._mode = "LINK"
+                    self._idx = i
+                    self._from_out = x.kind != "VALUE"
+                    _link.update(on=True, a=(sx, sy), b=(mx, my),
+                                 out=self._from_out)
+                    break
         if not self._mode:
             i = _hit_elem(s, uid, *v2d.region_to_view(mx, my),
                           tol=8.0 / scale)
@@ -1802,7 +2673,7 @@ class JOYDRIVER_OT_view_press(Operator):
                 context.area.tag_redraw()
                 return {"PASS_THROUGH"}
             s.vis_active_elem = i
-            if locked:                  # a locked layout: select only
+            if locked or _elem_locked(s, s.vis_elems[i]):   # select only
                 context.area.tag_redraw()
                 return {"FINISHED"}
             self._mode = "MOVE"
@@ -1810,6 +2681,9 @@ class JOYDRIVER_OT_view_press(Operator):
         e = s.vis_elems[self._idx]
         self._start = tuple(v2d.region_to_view(mx, my))
         self._orig = (e.x, e.y, e.w, e.h, e.x2, e.y2, e.bend)
+        self._orig_t = (e.rot, e.shear)
+        self._orig_h = [(h.u, h.v) for h in e.handles]
+        self._orig_w = [(h.u, h.v) for h in e.wire_handles]
         context.window_manager.modal_handler_add(self)
         context.area.tag_redraw()
         return {"RUNNING_MODAL"}
@@ -1819,8 +2693,15 @@ class JOYDRIVER_OT_view_press(Operator):
         if self._idx >= len(s.vis_elems):
             return {"CANCELLED"}
         e = s.vis_elems[self._idx]
+        if self._mode == "LINK":
+            return self._link_modal(context, event, s, e)
         if event.type in {"ESC", "RIGHTMOUSE"}:
             e.x, e.y, e.w, e.h, e.x2, e.y2, e.bend = self._orig
+            e.rot, e.shear = self._orig_t
+            for pts, saved in ((e.handles, self._orig_h),
+                               (e.wire_handles, self._orig_w)):
+                for h, (hu, hv) in zip(pts, saved):
+                    h.u, h.v = hu, hv
             context.area.tag_redraw()
             return {"CANCELLED"}
         if event.type == "LEFTMOUSE" and event.value == "RELEASE":
@@ -1840,17 +2721,54 @@ class JOYDRIVER_OT_view_press(Operator):
                 e.x, e.y = _snap(vx, step), _snap(vy, step)
             elif self._mode == "H_END":
                 e.x2, e.y2 = _snap(vx, step), _snap(vy, step)
-            elif self._mode == "H_BEND":
-                e.bend = _snap(_bend_for(e, vx, vy), step)
+            elif self._mode.startswith("H_H"):
+                k = int(self._mode[3:])
+                if k < len(e.handles):
+                    e.handles[k].u, e.handles[k].v = _uv_of(
+                        (e.x, e.y), (e.x2, e.y2),
+                        (_snap(vx, step), _snap(vy, step)))
+            elif self._mode == "WH":
+                src = _src_elem(s, e)
+                if src is not None and self._widx < len(e.wire_handles):
+                    h = e.wire_handles[self._widx]
+                    h.u, h.v = _uv_of(
+                        (src.x + src.w * 0.5, src.y + src.h * 0.5),
+                        (e.x + e.w * 0.5, e.y + e.h * 0.5), (vx, vy))
+            elif self._mode == "ROT":
+                e.rot = _rot_for(e, vx, vy, 15.0 if event.shift else 0.0)
+            elif self._mode == "SHEAR":
+                e.shear = _shear_for(e, vx, vy)
             else:
-                nw = max(4.0, _snap(ow + dx, step))
-                nh = max(4.0, _snap(oh - dy, step))
-                if event.shift and ow > 0:
-                    nh = max(4.0, nw * oh / ow)
-                e.w, e.h = nw, nh
-                e.y = oy + oh - nh                  # the top edge stays put
+                e.x, e.y, e.w, e.h = ox, oy, ow, oh    # measure from the start
+                _resize_corner(e, self._corner, vx, vy, step, event.shift,
+                               self._anchor)
             context.area.tag_redraw()
         return {"RUNNING_MODAL"}
+
+
+class JOYDRIVER_OT_view_hover(Operator):
+    """Follows the mouse over the controller view so the connection dots can
+    appear on the element it is over. It never takes the event."""
+    bl_idname = "joydriver.view_hover"
+    bl_label = "Controller View Hover"
+    bl_options = {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        r = context.region
+        return _is_view(context) and r is not None and r.type == "WINDOW"
+
+    def invoke(self, context, event):
+        try:
+            s = context.scene.joydriver
+            i = _hover_for(s, context.region.view2d, event.mouse_region_x,
+                           event.mouse_region_y)
+            if i != _hover["idx"]:
+                _hover["idx"] = i
+                context.area.tag_redraw()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"PASS_THROUGH"}
 
 
 class JOYDRIVER_OT_view_rmb(Operator):
@@ -1901,20 +2819,39 @@ class JOYDRIVER_UL_vtabs(UIList):
                  icon="LOCKED" if item.lock else "UNLOCKED")
 
 
+_KIND_GROUP = {"IMAGE": "images", "TEXT": "text", "VALUE": "text", "LINE": "drawings",
+               "BOX": "drawings"}
+
+
 class JOYDRIVER_UL_velems(UIList):
+    """The elements of the active tab, the one in front at the top. The
+    filter hides images, text and drawings (lines, arrows, boxes)."""
+
     def draw_item(self, context, layout, data, item, icon, active_data,
                   active_propname, index):
         row = layout.row(align=True)
         row.prop(item, "name", text="", emboss=False)
+        col = row.row(align=True)
+        col.scale_x = 0.55
+        col.label(text="All" if not item.bank else str(item.bank))
         row.label(text=item.mapping if item.kind == "INPUT"
                   else item.kind.title())
+        row.prop(item, "visible", text="", emboss=False,
+                 icon="HIDE_OFF" if item.visible else "HIDE_ON")
 
     @_guarded("the element list", ([], []))
     def filter_items(self, context, data, propname):
         uid = _tab_uid(data)
-        flags = [self.bitflag_filter_item if e.tab == uid else 0
-                 for e in getattr(data, propname)]
-        return flags, []
+        shown = {"images": data.vis_flt_images, "text": data.vis_flt_text,
+                 "drawings": data.vis_flt_drawings}
+        elems = getattr(data, propname)
+        flags = []
+        for e in elems:
+            ok = (e.tab == uid and shown.get(_KIND_GROUP.get(e.kind), True)
+                  and (data.vis_flt_banks or _elem_visible(data, e)))
+            flags.append(self.bitflag_filter_item if ok else 0)
+        n = len(elems)
+        return flags, [n - 1 - i for i in range(n)]     # newest in front, on top
 
 
 class JOYDRIVER_UL_vlayers(UIList):
@@ -1933,7 +2870,11 @@ def _buttons(layout, kind):
         op = col.operator("joydriver.vis_item", icon=icon, text="")
         op.kind, op.action = kind, action
     col.separator()
-    for action, icon in (("UP", "TRIA_UP"), ("DOWN", "TRIA_DOWN")):
+    moves = (("UP", "TRIA_UP"), ("DOWN", "TRIA_DOWN"))
+    if kind == "ELEM":                          # front of the view = top
+        moves = (("TOP", "TRIA_UP_BAR"),) + moves + (
+            ("BOTTOM", "TRIA_DOWN_BAR"),)
+    for action, icon in moves:
         op = col.operator("joydriver.vis_item", icon=icon, text="")
         op.kind, op.action = kind, action
     return col
@@ -1947,6 +2888,55 @@ class _ViewPanel:
     @classmethod
     def poll(cls, context):
         return _is_view(context)
+
+
+def _draw_appearance(layout, s):
+    """How the tabs and the bank tabs look: one collapsible section."""
+    if hasattr(layout, "panel"):
+        header, body = layout.panel("joydriver_vis_look", default_closed=True)
+    else:                                       # very old Blender
+        header, body = layout.row(), layout.box()
+    header.label(text="Appearance", icon="COLOR")
+    if body is None:
+        return
+    body.use_property_split = True
+    body.use_property_decorate = False
+    body.prop(s, "vis_label_pos")
+    body.separator()
+    body.label(text="Tabs")
+    body.prop(s, "vis_tab_height")
+    body.prop(s, "vis_tab_font")
+    t = _active_tab(s)
+    if t is not None:
+        box = body.box()
+        box.enabled = not t.lock
+        box.label(text="Selected tab: " + t.name)
+        box.prop(t, "label", placeholder="Same as the name")
+        box.prop(t, "icon")
+        row = box.row(align=True)
+        row.prop(t, "use_color")
+        sub = row.row()
+        sub.active = t.use_color
+        sub.prop(t, "color", text="")
+    body.separator()
+    body.label(text="Bank tabs")
+    body.prop(s, "vis_show_banks")
+    col = body.column()
+    col.active = s.vis_show_banks
+    col.prop(s, "vis_bank_height")
+    col.prop(s, "vis_bank_font")
+    box = col.box()
+    if s.active_bank == 0:
+        box.label(text="Selected bank: All")
+        box.prop(s, "bank_all_label", placeholder="All")
+        box.prop(s, "bank_all_icon")
+    else:
+        n = min(max(1, s.bank_list_index + 1), max(1, s.bank_count))
+        info = _bank_entry(s, n)
+        if info is not None:
+            box.label(text="Selected bank: " + _bank_name(s, n))
+            box.prop(info, "label", placeholder="Same as the name")
+            box.prop(info, "icon")
 
 
 class JOYDRIVER_PT_vis_tabs(_ViewPanel, Panel):
@@ -1969,30 +2959,44 @@ class JOYDRIVER_PT_vis_tabs(_ViewPanel, Panel):
             col = layout.column()
             col.enabled = not t.lock
             col.prop(t, "name")
-            col.prop(t, "bank")
-            if t.bank:
-                col.label(text="= " + _bank_name(s, t.bank))
+            col.prop(t, "bank_pick")
             col.prop(t, "device")
         layout.prop(s, "vis_follow_bank")
         layout.separator()
         layout.label(text="Banks")
-        col = layout.column(align=True)
-        for b in range(1, max(1, s.bank_count) + 1):
-            info = _bank_entry(s, b)
-            row = col.row(align=True)
-            if info is not None:
-                sw = row.row(align=True)
-                sw.scale_x = 0.5
-                sw.prop(info, "color", text="")
-                row.prop(info, "name", text="", placeholder="Bank %d" % b)
-            else:
-                row.label(text=_bank_name(s, b))
-            row.operator("joydriver.bank_set", text="",
-                         depress=(b == s.active_bank),
-                         icon="RADIOBUT_ON" if b == s.active_bank
-                         else "RADIOBUT_OFF").bank = b
-            row.operator("joydriver.bank_duplicate", text="",
-                         icon="DUPLICATE").bank = b
+        _draw_all_row(layout, s)
+        layout.template_list("JOYDRIVER_UL_banks", "", s, "bank_info", s,
+                             "bank_list_index", rows=4)
+        _draw_appearance(layout, s)
+
+
+def _draw_text_box_style(col, e):
+    """Fill and outline of a text block."""
+    box = col.box()
+    box.prop(e, "use_fill")
+    sub = box.column()
+    sub.active = e.use_fill
+    sub.prop(e, "fill_color")
+    sub.prop(e, "fill_opacity")
+    box.prop(e, "use_outline")
+    sub = box.column()
+    sub.active = e.use_outline
+    sub.prop(e, "line_color")
+    sub.prop(e, "thickness")
+    sub.prop(e, "dash")
+    box.prop(e, "corner")
+
+
+def _draw_transform(col, e):
+    """Rotation, shear and flips of an element."""
+    box = col.box()
+    box.label(text="Transform")
+    box.prop(e, "rot")
+    if e.kind not in _TEXTY:
+        box.prop(e, "shear")
+        row = box.row(align=True)
+        row.prop(e, "flip_x", toggle=True, icon="MOD_MIRROR")
+        row.prop(e, "flip_y", toggle=True, icon="MOD_MIRROR")
 
 
 class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
@@ -2005,6 +3009,13 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
         layout.use_property_split = True
         layout.use_property_decorate = False
         s = context.scene.joydriver
+        row = layout.row(align=True)
+        row.prop(s, "vis_flt_images", text="", toggle=True,
+                 icon="IMAGE_DATA")
+        row.prop(s, "vis_flt_text", text="", toggle=True, icon="FONT_DATA")
+        row.prop(s, "vis_flt_drawings", text="", toggle=True,
+                 icon="SORTSIZE")
+        row.prop(s, "vis_flt_banks", text="", toggle=True, icon="MOD_ARRAY")
         row = layout.row()
         row.template_list("JOYDRIVER_UL_velems", "", s, "vis_elems", s,
                           "vis_active_elem", rows=4)
@@ -2017,10 +3028,11 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
                      icon="TEXT").block = True
         row.operator("joydriver.vis_add_image", text="Image",
                      icon="IMAGE_DATA")
+        layout.operator("joydriver.vis_add_text", text="Value Text",
+                        icon="DRIVER").value = True
         row = layout.row(align=True)
-        for style, text in (("LINE", "Line"), ("ARROW", "Arrow")):
-            row.operator("joydriver.vis_add_line", text=text,
-                         icon="SORTSIZE").style = style
+        row.operator("joydriver.vis_add_line", text="Line",
+                     icon="SORTSIZE").style = "LINE"
         row.operator("joydriver.vis_add_box", text="Box",
                      icon="MESH_PLANE")
         locked = _tab_locked(s)
@@ -2032,15 +3044,21 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
             layout.label(text="Select an element (click it in the view)")
             return
         e = s.vis_elems[i]
+        if not locked and _bank_locked(s, e.bank):
+            locked = True
+            layout.label(text="The bank of this element is locked",
+                         icon="LOCKED")
         col = layout.column()
         col.enabled = not locked
+        col.prop(e, "visible", icon="HIDE_OFF" if e.visible else "HIDE_ON")
+        col.prop(e, "bank_pick")
         if e.kind == "LINE":
             col.prop(e, "name")
             col.prop(e, "arrow")
             col.prop(e, "line_color")
             col.prop(e, "thickness")
             col.prop(e, "dash")
-            col.prop(e, "bend")
+            col.prop(e, "curve_count")
             col.separator()
             col.prop(e, "x", text="Start X")
             col.prop(e, "y", text="Start Y")
@@ -2066,17 +3084,48 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
             col.prop(e, "y")
             col.prop(e, "w")
             col.prop(e, "h")
+            _draw_transform(col, e)
+            return
+        if e.kind == "VALUE":
+            src = _src_elem(s, e)
+            col.prop(e, "text", text="Format")
+            col.label(text="{} is replaced by the number", icon="INFO")
+            if src is not None:
+                row = col.row(align=True)
+                row.label(text="Connected to: " + (src.name or src.mapping),
+                          icon="LINKED")
+                row.operator("joydriver.vis_unlink", text="", icon="X")
+            else:
+                col.label(text="Drag from the dot of an input element "
+                               "to this text's dot", icon="UNLINKED")
+                col.prop_search(e, "mapping", s, "mappings", text="Mapping")
+            col.prop(e, "value_digits")
+            col.prop(e, "font_size")
+            col.prop(e, "align")
+            col.prop(e, "text_color")
+            _draw_text_box_style(col, e)
+            col.prop(e, "wire_color")
+            col.prop(e, "wire_thickness")
+            col.prop(e, "wire_count")
+            col.separator()
+            col.prop(e, "x")
+            col.prop(e, "y")
+            col.prop(e, "w")
+            col.prop(e, "h")
+            _draw_transform(col, e)
             return
         if e.kind == "TEXT":
             col.prop(e, "text")
             col.prop(e, "font_size")
             col.prop(e, "align")
             col.prop(e, "text_color")
+            _draw_text_box_style(col, e)
             col.separator()
             col.prop(e, "x")
             col.prop(e, "y")
             col.prop(e, "w")
             col.prop(e, "h")
+            _draw_transform(col, e)
             return
         if e.kind == "INPUT":
             col.prop_search(e, "mapping", s, "mappings")
@@ -2100,6 +3149,7 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
             col.prop(e, "y")
             col.prop(e, "w")
             col.prop(e, "h")
+            _draw_transform(col, e)
             return
         box = col.box()
         box.label(text="Colours (tick a slot to use its own colour)")
@@ -2118,11 +3168,15 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
             sub.active = True if not use else bool(getattr(e, use))
             sub.prop(e, color, text=text)
         col.prop(e, "show_label")
+        col.prop(e, "show_value")
+        if e.show_value:
+            col.prop(e, "value_digits")
         col.separator()
         col.prop(e, "x")
         col.prop(e, "y")
         col.prop(e, "w")
         col.prop(e, "h")
+        _draw_transform(col, e)
 
 
 class JOYDRIVER_PT_vis_layers(_ViewPanel, Panel):
@@ -2154,7 +3208,7 @@ class JOYDRIVER_PT_vis_layers(_ViewPanel, Panel):
             return
         layer = e.layers[k]
         col = layout.column()
-        col.enabled = not _tab_locked(s)
+        col.enabled = not _elem_locked(s, e)
         col.prop(layer, "image")
         err = vis_error(layer.image)
         if err:
@@ -2179,7 +3233,6 @@ class JOYDRIVER_PT_vis_view(_ViewPanel, Panel):
         s = context.scene.joydriver
         layout.prop(s, "vis_snap")
         layout.prop(s, "vis_grid")
-        layout.prop(s, "vis_show_banks")
         layout.prop(s, "vis_pic_fix")
         p = _prefs()
         if p is not None:
@@ -2198,7 +3251,7 @@ class JOYDRIVER_PT_vis_view(_ViewPanel, Panel):
         col.label(text="Click: select an element, tab or bank")
         col.label(text="Drag: move. Corner square: resize (Shift keeps")
         col.label(text="the shape, Alt turns snapping off)")
-        col.label(text="Right-click a tab or bank: rename it")
+        col.label(text="Right-click a tab or bank: name, label, icon, colour")
         col.label(text="Mouse wheel / middle mouse: zoom and pan")
         col.label(text="Poll the controller (Enable) to see it react")
 
@@ -2227,6 +3280,12 @@ def _visual_tick(live):
         paths = [layer.image for sc in bpy.data.scenes
                  for e in sc.joydriver.vis_elems for layer in e.layers
                  if layer.image]
+        paths += [b.icon for sc in bpy.data.scenes
+                  for b in sc.joydriver.bank_info if b.icon]
+        paths += [t.icon for sc in bpy.data.scenes
+                  for t in sc.joydriver.vis_tabs if t.icon]
+        paths += [sc.joydriver.bank_all_icon for sc in bpy.data.scenes
+                  if sc.joydriver.bank_all_icon]
         vis_refresh(paths)
         try:
             vis_apply_colorspace(bpy.context.scene.joydriver.vis_pic_fix)
@@ -2264,6 +3323,9 @@ _visual_classes = (
     JOYDRIVER_OT_vis_add_all,
     JOYDRIVER_OT_vis_add_text,
     JOYDRIVER_OT_vis_add_image,
+    JOYDRIVER_OT_vis_unlink,
+    JOYDRIVER_OT_view_hover,
+    *_DROP_CLASSES,
     JOYDRIVER_OT_vis_add_line,
     JOYDRIVER_OT_vis_add_box,
     JOYDRIVER_Prefs,
@@ -2299,6 +3361,7 @@ def register_visual():
         if kc is not None:
             km = kc.keymaps.new(name="Node Editor", space_type="NODE_EDITOR")
             for idname, key, value in (
+                    ("joydriver.view_hover", "MOUSEMOVE", "ANY"),
                     ("joydriver.view_press", "LEFTMOUSE", "PRESS"),
                     ("joydriver.view_edit_text", "LEFTMOUSE", "DOUBLE_CLICK"),
                     ("joydriver.view_rmb", "RIGHTMOUSE", "PRESS")):

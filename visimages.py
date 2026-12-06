@@ -179,7 +179,7 @@ def vis_refresh(paths):
 
 def _vis_image_update(self, context):
     """Property update for a layer's image path."""
-    vis_prepare(self.image)
+    vis_prepare(getattr(self, "image", None) or getattr(self, "icon", ""))
     _vis["dirty"] = True
 
 

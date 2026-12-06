@@ -8,8 +8,10 @@ import time
 
 import bpy
 
-from . import linuxinput
-from .common import _eff_source, _is_trigger, _redraw_viewports, _rt
+from . import linuxinput, midiinput
+from .common import (_default_range, _eff_source, _is_trigger,
+                     _redraw_viewports, _rt)
+from .deviceid import assign_numbers, serial_of, vidpid
 from .profiles import _joy_info
 
 
@@ -119,19 +121,44 @@ def _rescan():
         extra = linuxinput.scan()
     except Exception:  # noqa: BLE001
         extra = []
+    # MIDI input ports are devices too.
+    try:
+        extra = list(extra) + midiinput.scan()
+    except Exception:  # noqa: BLE001
+        pass
+    found = []                  # (device, natural number), in system order
     if pg is not None and _rt["ready"]:
         for i in range(pg.joystick.get_count()):
             try:
                 j = pg.joystick.Joystick(i)
                 if extra and linuxinput.hides(j.get_name()):
                     continue            # the evdev copy has more inputs
-                joys[i + 1] = j          # device numbers start at 1
+                found.append((j, i + 1))     # device numbers start at 1
             except Exception:  # noqa: BLE001
                 pass
-    nxt = max(joys) + 1 if joys else 1
+    nxt = max((n for _d, n in found), default=0) + 1
     for dev in extra:
-        joys[nxt] = dev
+        found.append((dev, nxt))
         nxt += 1
+    kinds = {}
+    infos = []
+    for dev, natural in found:
+        try:
+            name = dev.get_name()
+        except Exception:  # noqa: BLE001
+            name = "Joystick %d" % natural
+        try:
+            guid = dev.get_guid()
+        except Exception:  # noqa: BLE001
+            guid = name
+        vp = vidpid(guid)
+        kinds[vp or name] = kinds.get(vp or name, 0) + 1
+        infos.append({"name": name, "vp": vp, "natural": natural})
+    for info, (dev, _n) in zip(infos, found):
+        info["serial"] = serial_of(dev, info["vp"], kinds[info["vp"] or info["name"]])
+    numbers, slot_of = assign_numbers(infos, _rt["slots"])
+    joys = {n: found[d][0] for n, d in numbers.items()}
+    _rt["ids"] = {n: dict(infos[d], slot=slot_of.get(n)) for n, d in numbers.items()}
     _rt["joys"] = joys
     now = {(i, _joy_info(i)[1]) for i in joys}
     _rt["pending"].extend(sorted(now - _rt["seen"]))
@@ -139,8 +166,24 @@ def _rescan():
     _rt["need_scan"] = False
 
 
+def _sync_slots(scenes):
+    """Follow the reserved device numbers saved in the scene; a change means
+    the numbers have to be handed out again."""
+    try:
+        sc = bpy.context.scene
+        sc = sc if sc in scenes else scenes[0]
+        cur = [{"number": int(x.number), "name": x.name, "vp": x.vp,
+                "serial": x.serial} for x in sc.joydriver.device_slots]
+    except Exception:  # noqa: BLE001
+        return
+    if cur != _rt["slots"]:
+        _rt["slots"] = cur
+        _rt["need_scan"] = True
+
+
 def _shutdown():
     linuxinput.shutdown()
+    midiinput.shutdown()
     pg = _rt["pg"]
     if pg is not None and _rt["ready"]:
         try:
@@ -250,6 +293,16 @@ def _learn(m, key, second=False):
             found = pend["found"]
     if found is not None:
         dev, kind, idx = found
+        if kind == "AXIS":
+            # A MIDI control that only ever sent 0 and 127 is a button.
+            alt = getattr(_rt["joys"].get(dev), "button_for_axis", None)
+            if alt is not None:
+                try:
+                    b = alt(idx)
+                except Exception:  # noqa: BLE001
+                    b = None
+                if b is not None:
+                    kind, idx = "BUTTON", b
         idx += 1                      # numbers start at 1 for the user
         if second:
             m.device2 = dev
@@ -259,6 +312,23 @@ def _learn(m, key, second=False):
             m.device = dev
             m.source, m.index = kind, idx
             m.learning = False
+            if kind == "AXIS":
+                # MIDI faders and knobs rest at their minimum: treat them
+                # as triggers so they read 0..1 instead of -1..1.
+                jd = _rt["joys"].get(dev)
+                if hasattr(jd, "axis_unipolar"):
+                    try:
+                        uni = bool(jd.axis_unipolar(idx - 1))
+                        m.trigger = uni
+                        # ...and their output starts at 0, not -1, unless
+                        # the range was already changed by hand.
+                        deg = bool(getattr(m, "out_degrees", False))
+                        if uni and (m.out_min, m.out_max) == _default_range(
+                                "AXIS", deg):
+                            m.out_min, m.out_max = _default_range(
+                                "BUTTON", deg)
+                    except Exception:  # noqa: BLE001
+                        pass
         _rt["base"].pop(key, None)
         _rt["learn_pend"].pop(key, None)
 

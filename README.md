@@ -1,19 +1,21 @@
 # BlendJoy
 
-Includes a visual controller view (a graphical layout of your controller that lights up as you use it, with tabs, pictures, text and drawing), named and colour-coded banks, controller presets, and trigger axes.
+Controllers and MIDI devices as Blender driver inputs: joysticks, gamepads, wheels, MIDI keyboards, pad controllers, fader and knob boxes. Includes the visual controller view, named banks, presets and trigger axes. It replaces the separate BlendJoyVisual and BlendJoyMIDI add-ons (do not enable them together).
 
 Map joystick, gamepad, wheel and throttle inputs to Blender drivers, so you can animate and control properties live with a physical controller.
 
 BlendJoy is a Blender 5.x extension for Windows and Linux. It reads controllers through [pygame-ce](https://pyga.me/) (the maintained fork of pygame, SDL2) and publishes each input as a value that ordinary Blender drivers can read. No scripting or "Auto Run Python Scripts" is needed.
 
-> Status: early release (0.7.0). Expect rough edges, and please report what you find.
+> Status: early release (0.9.0). Expect rough edges, and please report what you find.
 
 ## Features
 
 - **Axes, buttons and hats** mapped to any property that can have a driver.
+- **MIDI input:** any MIDI keyboard, pad or fader box as a device. On Linux it needs no MIDI library.
 - **Right-click to drive:** right-click a property, choose *Drive with New Joystick Input*, move a control, done. Vector properties get a driver only on the component you clicked.
 - **Learn mode** detects whichever axis or button you move.
 - **Button pairs:** two buttons as one input, one pushing the value positive and the other negative, with the hat's Absolute, Speed and Increment modes.
+- **Reserved device numbers:** lock a controller to a number, by name and serial number where it has one, so files keep working on another computer and after replugging.
 - **Aliases:** give each controller an alias in the collapsible Devices section; Learn then names mappings after it (Stick.B6).
 - **Multi-source:** one mapping built from two complete inputs side by side (each with its own settings, ranges and button modes), combined by average, add, subtract, multiply, lower or higher.
 - **Advanced input:** pair any two axes, buttons or hats into one input (average, add, subtract, multiply, lower, higher), mixed and matched.
@@ -37,14 +39,6 @@ See [`BlendJoy_Guide.txt`](BlendJoy_Guide.txt) for the full user guide.
 
 ## Installation
 
-1. On the Github page, click Code, and then Download Zip
-2. Drag the downloaded Zip folder into Blender and activate
-3. The add-on appears under the Scene section in the Properties view.
-4. Check the box for the add-on.
-5. A red button will appear if Pygame-ce is missing.  Click that to install it, and then restart Blender.
-
-## Advanced installation (ignore if the above worked)
-
 1. Get pygame-ce into Blender, using any of these methods:
    - **Install button:** enable BlendJoy's checkbox in the panel; if pygame-ce is missing, click **Install pygame-ce** (needs internet, downloads from PyPI).
    - **Bundled wheel:** download the pygame-ce wheel (`pygame_ce-...whl`) for your Blender's Python version and platform into `wheels/`, and make sure the file names match the `wheels` list in `blender_manifest.toml`. Check Blender's Python with `import sys; print(sys.version)` (Python 3.13 uses the `cp313` wheels).
@@ -67,10 +61,6 @@ See [`BlendJoy_Guide.txt`](BlendJoy_Guide.txt) for the full user guide.
 
    Or simply zip the folder contents.
 3. In Blender: **Preferences > Get Extensions > Install from Disk**, and choose the zip.
-
-On Linux, Blender needs read access to `/dev/input/*`. If no devices appear, add your user to the `input` group or add a udev rule. Flatpak and Snap builds usually block device access.
-
-## Note
 
 On Linux, Blender needs read access to `/dev/input/*`. If no devices appear, add your user to the `input` group or add a udev rule. Flatpak and Snap builds usually block device access.
 

@@ -11,13 +11,15 @@ from .keying import _apply_mutes
 def _set_bank(sc, new):
     """Make `new` the active bank for scene `sc`."""
     s = sc.joydriver
-    new = max(1, min(max(1, s.bank_count), int(new)))
+    new = max(0, min(max(1, s.bank_count), int(new)))   # 0 is All
     if new == s.active_bank:
         return
     s.active_bank = new
+    if new and s.bank_list_index != new - 1:
+        s.bank_list_index = new - 1             # the bank list follows
     if s.mute_inactive_banks:
         _apply_mutes(sc)
-    if s.pickup:
+    if s.pickup and new:
         for m in s.mappings:
             if (m.bank == new and
                     _eff_source(m) in ("AXIS", "HAT_X", "HAT_Y")):
@@ -48,9 +50,9 @@ def _process_switches(sc):
             if sw.mode == "SELECT":
                 _set_bank(sc, sw.target)
             elif sw.mode == "NEXT":
-                _set_bank(sc, s.active_bank % n + 1)
+                _set_bank(sc, s.active_bank % n + 1)      # from All: bank 1
             elif sw.mode == "PREV":
-                _set_bank(sc, (s.active_bank - 2) % n + 1)
+                _set_bank(sc, n if s.active_bank <= 1 else s.active_bank - 1)
             elif sw.mode == "MOMENTARY":
                 _rt["sw_prev"][key] = s.active_bank
                 _set_bank(sc, sw.target)
@@ -76,10 +78,12 @@ def _ensure_banks(scenes):
     for sc in scenes:
         try:
             s = sc.joydriver
-            while len(s.bank_info) < MAX_BANKS:
+            while len(s.bank_info) < max(2, s.bank_count):
                 e = s.bank_info.add()
                 e.color = _BANK_COLORS[(len(s.bank_info) - 1)
                                        % len(_BANK_COLORS)]
+            if s.active_bank and s.bank_list_index != s.active_bank - 1:
+                s.bank_list_index = s.active_bank - 1
         except Exception:  # noqa: BLE001
             pass
 
@@ -87,7 +91,7 @@ def _ensure_banks(scenes):
 def _duplicate_bank(s, n):
     """Copy bank `n` (its name, colour and every mapping that belongs to it)
     into a new bank at the end. Returns (new bank number, mappings copied),
-    or (0, 0) when all 16 banks are in use."""
+    or (0, 0) when every bank is in use."""
     if s.bank_count >= MAX_BANKS:
         return 0, 0
     new = s.bank_count + 1
