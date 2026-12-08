@@ -41,8 +41,6 @@ off, the plugin does no work, and SDL is released after about 10 seconds.
 2. INSTALLATION
 -------------------------------------------------------------------------
 
-The simplest method is to just download the zip file from the Github page, and then drag the already-zipped folder onto the Blender window.
-
 1. Zip the "blendjoy" folder (it must contain __init__.py and
    blender_manifest.toml).
 2. In Blender: Preferences > Get Extensions > Install from Disk, and pick
@@ -693,19 +691,19 @@ Set up:
 The Banks section sits directly above the mapping list; its title shows
 the name of the active bank. Each bank has one row:
 
-  [colour swatch] [name field] [dot] [speaker]
+  [color swatch] [name field] [dot] [speaker]
 
-- The colour swatch gives the bank its colour. Banks start with 16
-  different colours; click the swatch to change it.
+- The color swatch gives the bank its color. Banks start with 16
+  different colors; click the swatch to change it.
 - The name field names the bank (empty shows "Bank 1", "Bank 2" ...).
 - The dot selects the bank. The filled dot is the active bank.
 - The speaker mutes that bank's drivers.
 
 "Mute Inactive Banks" and the pickup option are in the same section. The
-names and colours are saved in the .blend file. Wherever a bank number is
+names and colors are saved in the .blend file. Wherever a bank number is
 typed (a mapping's Bank, a switch button's Target, an action's Mute Bank)
 a line under the field shows that bank's name. In the mapping list a
-mapping in a bank shows the bank's colour swatch and its name (or "B2" for
+mapping in a bank shows the bank's color swatch and its name (or "B2" for
 an unnamed bank). You can learn and edit mappings in any bank, whichever
 is active.
 
@@ -948,9 +946,9 @@ node editors, not under Animation.
 
 In the view
   Tabs along the top: click to select, right-click to rename / tie to a
-  bank or controller, "+" adds one. A tab tied to a bank takes its colour.
+  bank or controller, "+" adds one. A tab tied to a bank takes its color.
   Bank strip along the bottom: click to switch bank, right-click to
-  rename and recolour.
+  rename and recolor.
   Elements: click selects, drag moves, the square at the corner resizes
   (Shift keeps the shape, Alt turns snapping off). Esc cancels a drag.
   Mouse wheel / middle mouse zoom and pan.
@@ -971,7 +969,7 @@ Duplicating (0.3.1)
   mapping with all its settings as "<name> copy". It drives nothing until
   you point it at a property.
   Bank: the duplicate button on a bank row creates a new bank at the end
-  with the same name ("... copy") and colour, and a copy of every mapping
+  with the same name ("... copy") and color, and a copy of every mapping
   that belongs to the source bank. Mappings set to "all banks" are not
   copied. Works in the properties panel and in the view's sidebar; needs a
   free bank (16 maximum).
@@ -1002,23 +1000,23 @@ Trigger axes (0.3.3)
   (Output Min). The checkbox is not offered together with Advanced Input,
   works in both halves of a Multi-Source input, and is saved in profiles.
 
-Colour slots (0.3.4)
-  An element's shape now has five colours (sidebar, Elements, "Colours"):
+Color slots (0.3.4)
+  An element's shape now has five colors (sidebar, Elements, "Colors"):
   Rest, Positive, Negative, Maximum, Minimum. Tick a slot's box to use its
-  own colour; an unticked slot falls back: Negative -> Positive, Maximum ->
+  own color; an unticked slot falls back: Negative -> Positive, Maximum ->
   Positive, Minimum -> Negative, Rest -> the default grey. So existing
   elements look exactly as before until you tick something.
-  Rest is the colour at 0. As the input moves positive (a pressed button
+  Rest is the color at 0. As the input moves positive (a pressed button
   counts as positive) the shape blends from Rest toward Positive, and over
   the last 15% of travel toward Maximum. The same for negative values with
-  Negative and Minimum. Colours are copied with duplicated elements and
+  Negative and Minimum. Colors are copied with duplicated elements and
   saved in profiles and presets.
 
 Labels, text, images, selection and right-click (0.4.0)
   Labels of input elements are now centred on the element.
   Free items (sidebar, Elements: Label, Text Block, Image): a label or text
   block is wrapped to its box (resize it to change the wrapping), with size,
-  alignment and colour; type \n in the text for a new line. An Image is a
+  alignment and color; type \n in the text for a new line. An Image is a
   picture that does not react to input; it uses the same Pictures settings
   as other elements. They move and resize like any element, and are saved
   in profiles and presets.
@@ -1032,9 +1030,9 @@ Labels, text, images, selection and right-click (0.4.0)
   driver clipboard, so you then right-click the property and choose
   "Drive with Joystick: <name>" instead of "Paste Driver".
 
-0.5.0: picture colour, automatic shape, double-click, locks, lines
-  Picture colour: pictures were drawn darker than the file because the
-  view's drawing does a colour conversion nothing undoes. Pictures are now
+0.5.0: picture color, automatic shape, double-click, locks, lines
+  Picture color: pictures were drawn darker than the file because the
+  view's drawing does a color conversion nothing undoes. Pictures are now
   loaded as Non-Color copies of their own (your own image datablocks are
   not touched). View > "Correct Picture Brightness" turns this off if a
   picture looks too bright in your Blender.
@@ -1044,13 +1042,13 @@ Labels, text, images, selection and right-click (0.4.0)
   Double-click a label or text block to edit its text (and size). On an
   input element or image it edits the label.
   Locks: the padlock in the Tabs list locks that layout against editing:
-  no adding, removing, moving, resizing, retyping or recolouring, and a
+  no adding, removing, moving, resizing, retyping or recoloring, and a
   profile load will not replace it. You can still select elements, copy
   drivers and use "Drive with Joystick". Duplicating a tab gives an
   unlocked copy.
   Lines, arrows and curves (sidebar, Elements: Line, Arrow, Curve): drag the
   square handles at the ends, drag the white handle in the middle to bend
-  the line into a curve, drag the line itself to move it. Thickness, colour
+  the line into a curve, drag the line itself to move it. Thickness, color
   and arrowheads (none, end, start, both) are in the sidebar. Lines do not
   react to input.
 
@@ -1071,8 +1069,8 @@ Labels, text, images, selection and right-click (0.4.0)
   greyed out instead of hidden.
   Drawing items: Line, Arrow and Box (the Curve button is gone: any line
   can still be bent with the white handle in its middle). Every drawing
-  item has a line colour, a thickness and a line style (solid, dashed,
-  dotted). A Box can be filled (fill colour and opacity), have rounded
+  item has a line color, a thickness and a line style (solid, dashed,
+  dotted). A Box can be filled (fill color and opacity), have rounded
   corners (corner radius) or be an ellipse. A box without a fill is
   selected by clicking its border, so it does not block what is under it.
   Editing text: double-click a label or text block and type right in the
@@ -1086,24 +1084,24 @@ Labels, text, images, selection and right-click (0.4.0)
   in the list, after dead zone, curve, range, toggle, step, smoothing and
   the rest of the pipeline), so a toggled button stays lit until it is
   toggled off, and a held button whose variable did not move does not
-  light. The variable is turned back into a position for the colours and
+  light. The variable is turned back into a position for the colors and
   pictures: 0 at rest, 1 at the Output Max end (a pressed button, a full
   trigger), -1 at the Output Min end of a two-way axis. Positive-only axes
   run 0..1, Negative-only axes 0..-1. Elements of a mapping in another bank
   are dimmed but still show that mapping's last value.
 
-0.7.0: default colour set
-  The five colours of a button (Rest, Positive, Negative, Maximum,
+0.7.0: default color set
+  The five colors of a button (Rest, Positive, Negative, Maximum,
   Minimum, and which of them are switched on) now have a default set that
   every new input element starts with: elements you add, and those made by
   "Add Element per Mapping". Edit it in the controller view's sidebar
-  (View > "Default colours for new buttons") or in the add-on's
+  (View > "Default colors for new buttons") or in the add-on's
   preferences. It is stored in your Blender preferences, so it applies to
   every file. "This Tab" / "All Tabs" give the set to elements that already
-  exist (locked tabs are skipped), "Use Selected Element's Colours" turns
-  the colours of the selected button into the default set, and "Reset"
+  exist (locked tabs are skipped), "Use Selected Element's Colors" turns
+  the colors of the selected button into the default set, and "Reset"
   goes back to the factory set. Duplicating an element copies its own
-  colours, as before.
+  colors, as before.
 
 0.7.0 (BlendJoy): merged
   Everything developed as BlendJoyVisual is now part of BlendJoy itself,
@@ -1257,7 +1255,7 @@ Version 0.10.2: All tab, synced banks, Appearance section
   * Selecting a bank in the Banks list makes it the active bank, and the
     bank tabs follow; changing the active bank moves the list selection.
   * Tabs and Banks: the appearance settings (label position, tab and bank
-    tab height and font, selected tab and bank label/icon/colour, bank strip
+    tab height and font, selected tab and bank label/icon/color, bank strip
     on/off) are one collapsible "Appearance" section directly under the
     Banks list. They are no longer in the View panel.
   * Elements list: the element in front is at the top. The up arrow moves
@@ -1334,13 +1332,13 @@ Version 0.10.8: bank locks, hover dots, wire styling
     (or next to its dot), and while a connection is being dragged (on the
     elements it can land on). Locked elements never show them.
   * Wires run between the centres of the two elements (the dots stay offset
-    at the sides). A Value Text has Wire Colour and Wire Thickness in its
+    at the sides). A Value Text has Wire Color and Wire Thickness in its
     settings; the wire is drawn under the elements.
 
 
 Version 0.10.9: text boxes, curve handles
-  * Text blocks, labels and Value Texts have Fill (colour, opacity) and
-    Outline (colour, thickness, line style) of their box, plus Corner for
+  * Text blocks, labels and Value Texts have Fill (color, opacity) and
+    Outline (color, thickness, line style) of their box, plus Corner for
     rounded corners. Both are off by default.
   * The Arrow button is gone: a Line already has arrowheads in its settings.
   * Lines have a Curve Handles count (0 = straight). The curve passes
@@ -1430,7 +1428,7 @@ Version 0.12.3 (experimental): copy a configuration
     target in the dialog. The target can be the scene or any local
     collection, with or without a configuration yet; it is replaced by the
     copy.
-  * Copied: mappings, banks (names, colours, mutes, locks), bank switches,
+  * Copied: mappings, banks (names, colors, mutes, locks), bank switches,
     actions and, if "Controller View" is on, the tabs, pictures and
     elements.
   * Not copied: drivers. The copies drive nothing until you point them at
@@ -1477,3 +1475,563 @@ Version 0.12.8: keep a collection's drivers inside it
     in them count as inside, and so do the mesh / curve data, materials and
     shape keys of the objects inside. The scene's own configuration is
     never restricted. Drivers that already exist are not touched.
+
+Version 0.12.9 (experimental): linked collections
+  * A collection linked from another file now brings its configuration
+    along: it appears in the Collections list (library icon) and runs with
+    the others.
+  * Its data is read-only. What changes while it runs (the active bank and
+    the mute) is kept on your scene and saved in your file. Its mappings,
+    banks, actions and view can be read but not edited; use Copy
+    Configuration to make an editable copy on a local collection.
+  * Muting a linked configuration holds its outputs at their last values
+    (its drivers are in the linked file and cannot be muted themselves).
+  * Its drivers read a carrier text that lives in the linked file. If
+    Blender refuses to let BlendJoy write to it, the panel says so; make a
+    library override of the collection (or append it) in that case.
+  * Linked collections cannot be removed from the list here: remove the
+    link instead.
+
+Version 0.12.10: linked collections shown as instances
+  * File > Link normally puts an Empty in the scene that instances the
+    collection, so the collection is not under the scene's master
+    collection. Collections used that way (and everything inside them) are
+    now found too; selecting such an Empty in the Outliner also selects the
+    configuration of the collection it instances.
+
+Version 0.12.11: linked configurations drive local things
+  * Select a linked collection's configuration: the panel now shows its
+    mappings and banks (greyed: they are read-only), and the controller
+    view shows its layout. The view is locked: you can switch tabs and
+    banks, but not move or change anything.
+  * Linked mappings can drive local properties. Right-click a property of a
+    local object: the menu lists "Drive with Joystick: <mapping>" for each
+    mapping of the linked configuration (there is no "new input" entry,
+    because the linked file cannot take a new mapping). The drivers read a
+    local carrier text ("BlendJoy <collection>") that the scene keeps, so
+    they work and can be muted with the configuration's mute button.
+  * BlendJoy also tries to write the values into the linked file's own
+    carrier text, for drivers that live inside the linked file. If Blender
+    refuses that, the panel says so; local drivers are not affected.
+  * What can change while it runs (bank, mute, view tab) is kept in your
+    scene.
+
+Version 0.12.12: linked configurations, banks and diagnostics
+  * The bank dots of a linked configuration now show and switch the bank
+    kept in your scene (before, they showed the linked file's saved bank).
+  * The notice under "Editing the configuration of ..." for a linked
+    collection now counts its mappings, banks and view elements, so it is
+    clear what was found in the linked data.
+  * An error while drawing the Banks section no longer hides the mapping
+    list below it.
+
+Version 0.12.13: giving a collection the mappings its drivers use
+  * Drivers keep reading the configuration they were made with. If a
+    collection's drivers were made while the Scene configuration was
+    selected, the mappings belong to the Scene, and the collection brings
+    only the drivers (they read the scene's "BlendJoy" text by name).
+  * To fix that in the file that holds the collection: select the Scene
+    row, press Copy Configuration, pick the collection as the target and
+    leave "Move Its Drivers" on. The mappings (and view) are copied into
+    the collection, and the collection's own drivers - on its objects,
+    shape keys and materials - are pointed at the collection's carrier.
+    Save, then link or append the collection elsewhere.
+
+Version 0.12.14: Copy Configuration button with a label, and Inspect
+  * Copy Configuration now also has a labelled button under the
+    Collections list (the icon beside the list still works).
+  * Inspect lists every collection that has BlendJoy data: whether it is
+    linked, how many mappings, banks and view elements BlendJoy reads from
+    it, and how many mappings are stored in the raw data. It is also
+    printed to the system console.
+
+Version 0.12.15: linked drivers fed, Adopt Drivers
+  * A linked collection's own drivers (on its objects, shape keys,
+    materials) read Text datablocks that live in the linked file. BlendJoy
+    now finds every BlendJoy Text those drivers read (rechecked every few
+    seconds) and writes each mapping's value into all of them, and tells
+    Blender to re-evaluate them. Before, only the collection's own carrier
+    was written and nothing was re-evaluated.
+  * Adopt Drivers (under the Collections list): makes the BlendJoy drivers
+    inside the selected local collection - objects, shape keys, materials
+    - read that collection's own carrier, wherever they read from now,
+    for every mapping the configuration has.
+  * Inspect now also lists, for each collection, which BlendJoy Texts its
+    drivers read and how many drivers of each kind (Object, Key, ...).
+
+Version 0.12.16: a linked collection with the same name as a local one
+  * A linked collection is named like a local one ("CubeTest" and
+    "CubeTest [file.blend]"). BlendJoy told them apart in the list but ran
+    only the first, so the linked one never received input. Everything
+    that compares collections (running, finding drivers, "inside the
+    collection") now uses the full name including the file.
+
+Version 0.12.17: linked mapping lists are locked
+  * With a linked configuration selected, the Add, Remove, Duplicate and
+    Move buttons of the mapping list are disabled (the operators refuse
+    too), and mapping names show as plain text, so they cannot be
+    renamed.
+
+Version 0.12.18: selecting mappings of a linked configuration
+  * You can select a mapping in the list of a linked configuration, and an
+    element in its controller view; the two follow each other as usual. The
+    selection is kept in your scene.
+  * The selected mapping is what "Drive with Joystick" uses: it is listed
+    first in the right-click menu, marked "(selected)", followed by the
+    configuration's other mappings.
+
+Version 0.12.19: Copy as New Driver
+  * Copy as New Driver (right-click an element in the controller view) now
+    works for linked configurations too: it selects the element's mapping
+    in your scene and remembers it for pasting.
+  * The mapping list has the same command: right-click a mapping's name and
+    choose Copy as New Driver (local and linked configurations). Then
+    right-click any property and choose "Paste Joystick Driver: <name>".
+  * With a linked configuration selected, the property menu offers the
+    paste entry too, above the list of its mappings.
+
+Version 0.12.20: Copy as New Joystick Driver in the list
+  * Right-clicking a row of the mapping list offers "Copy as New Joystick
+    Driver: <mapping>". On the name it copies that mapping; on the rest of
+    the row (the values, the bank tag) Blender shows its own "Copy as New
+    Driver" for the list's selection - ignore that one and use the entry
+    that names the mapping (it copies the selected row).
+
+Version 0.12.21: Click buttons in the controller view; virtual mappings
+  * Clicking an element whose mapping is fed by a button acts as if that
+    button on the controller were pressed. The button stays down while the
+    mouse button is held. This works when the layout (tab or bank) is
+    locked. With the layout unlocked, a plain click still selects and moves
+    elements; hold Alt while clicking to press instead.
+  * New "Virtual" checkbox on each mapping (above Learn Input). A virtual
+    mapping has no physical input: it is a button that only a click on its
+    element in the controller view presses. Learn Input is disabled for it.
+  * The press also drives bank-switch buttons, action buttons and wave gates
+    that use the same device button.
+  * Not yet: dragging axes to simulate an analog stick (on the wishlist).
+
+Version 0.12.22: Virtual wave generators and virtual hats
+  * A virtual mapping may now use the source Button, Wave Generator, Hat X
+    or Hat Y.
+  * Virtual wave generator: with the gate set to Toggle or Hold, clicking
+    its element in the controller view acts as the gate button (click to
+    start/stop in Toggle, keep the mouse down to run in Hold).
+  * Virtual hat: its element is split in two. Clicking one half gives the
+    positive value (+1), the other the negative (-1). A line divides the
+    halves, "+" and "-" mark the ends, and the pressed half lights up.
+    "Vertical" (on the mapping) chooses the layout: off = left half
+    negative / right half positive, on = bottom negative / top positive.
+  * As before, clicks work on a locked layout; Alt+click on an unlocked one.
+
+Version 0.12.23: Button pairs split too; orientation moved; Alt+click fix
+  * The Vertical option now belongs to the element, not the mapping: select
+    the element in the controller view and tick "Vertical Split" in its
+    panel (shown for hats and button pairs).
+  * A Button Pair mapping is drawn and clicked as two halves, like a virtual
+    hat. Pair mappings that read real buttons press those buttons (right or
+    top half = positive button, left or bottom = negative button). A virtual
+    Button Pair gives +1 / -1 from the halves.
+  * Fixed: Alt+click on an unlocked layout did not press (Blender ignored the
+    click because the shortcut did not allow Alt). A separate Alt+click
+    shortcut now does it.
+
+Version 0.12.24: Paste an image into the controller view
+  * Right-click empty space in the controller view and choose Paste Image
+    (or press Ctrl+V over the view) to add the picture on the clipboard to
+    the current tab, placed where you clicked. Locked tabs refuse it.
+  * The pasted picture is saved as a PNG in the add-on's user folder
+    ("visual/pasted"), because the layout keeps images as files. If you move
+    the .blend to another computer, pasted pictures need to be re-pasted or
+    re-added from files.
+  * It first tries Blender's own clipboard-paste; if that is not allowed
+    from here, Windows uses PowerShell and Linux uses wl-paste or xclip
+    (install one of them if pasting reports "No picture on the clipboard").
+  * Right-clicking empty space now opens this small menu instead of
+    Blender's own.
+
+Version 0.12.25: Paste text as a text block; missing-tool hint
+  * Ctrl+V over the controller view pastes the clipboard's picture, or its
+    text as a text block when there is no picture. The right-click menu
+    has both entries separately: Paste Image and Paste Text. The text block
+    is sized to fit the text and placed where you clicked.
+  * If a picture cannot be pasted on Linux and the tool that reads it is
+    missing, a message names your session type (Wayland or X11) and the
+    tool to install: wl-paste (package wl-clipboard) for Wayland, xclip for
+    X11. Restart Blender after installing.
+
+Version 0.12.26: Virtual axes (drag in the controller view)
+  * A virtual mapping can now use the source Axis. Note: ticking "Virtual"
+    no longer switches the source to Button by itself; pick the source you
+    want (Button, Axis, Hat, Wave, Button Pair).
+  * Select the element in the controller view; its panel shows "Virtual axis
+    (drag it)" with a Drag Mode:
+      Single Axis - the icon slides along one line (Vertical option) within
+        Range, and the axis follows from -1 to 1. Up and right are positive.
+      Two Axes - the icon moves up, down, left, right. Set "Mapping (Y)" to
+        a second virtual axis mapping for the up/down axis. Circular Limit
+        keeps it inside a circle of Range instead of a square.
+      Knob - the icon stays put and turns, within Sweep degrees. Clockwise
+        is positive.
+      Encoder - turns without end. The axis follows how fast you turn it
+        (Full Speed degrees/second = 1.0), and falls back to 0 when you
+        stop. Use it with an Increment or Speed mode mapping to accumulate.
+    Return on Release springs the icon (and the axis) back to the origin
+    when the mouse is let go; turn it off for a slider that stays.
+  * Dragging works on a locked layout; on an unlocked layout hold Alt.
+  * The position of a dragged icon is not saved in the .blend; it starts
+    from the origin each session.
+
+Version 0.12.27: Encoder source; virtual axis panel
+  * New mapping source: Encoder. It counts ticks (relative turns) and speed.
+    Inputs are two buttons, one for clockwise and one for counter-clockwise
+    (Learn works as for a Button Pair). Each press is one tick.
+    - Increment mode: every tick moves the value by Step Amount, several
+      ticks in one moment all count.
+    - Speed mode: the value moves at a rate that follows ticks per second;
+      "Full Speed" is how many ticks per second count as 1.0.
+    A virtual Encoder mapping is driven by dragging an Encoder-mode element
+    in the controller view: "Degrees per Tick" of turning is one tick,
+    clockwise positive.
+  * Element panel for virtual axes: the Drag Mode dropdown is first. Two Axes
+    has "X Axis" and "Y Axis" rows, each with its own Range on the same row
+    (Circular Limit then makes an ellipse from the two ranges). The
+    "Right-click it" hint was removed.
+  * An Axis-source mapping set to Encoder drag mode still works as before
+    (speed, not ticks).
+
+Version 0.12.28: Encoder element options; virtual names in the list
+  * An element for a virtual Encoder mapping starts in Encoder drag mode
+    (also when you point an element at such a mapping).
+  * Encoder drag mode has "Limit Rotation": tick it and the icon stops at
+    the end of the Sweep, like a knob, while still counting ticks.
+  * The checkbox "Ticks per Rotation" sits above the resolution line. Off:
+    the line is Degrees per Tick. On: the line is Ticks per Full Rotation.
+  * The mapping list names virtual mappings by kind and number in list
+    order: Virtual Btn 1, Virtual Btn 2, Virtual Axis 1, Virtual Hat 1,
+    Virtual Enc 1, and so on.
+
+Version 0.12.29: Return options, split colors, virtual filters
+  * Encoder drag mode now has "Return on Release": the icon turns back to
+    its starting angle when you let go (ticks already counted stay counted).
+  * New element checkbox "Middle-Click Return" for any axis or encoder
+    element, and for a button, hat or button pair whose mapping is set to
+    Speed or Increment. Middle-clicking the element sends its input back to
+    its origin: a dragged icon returns to the middle and its axis to 0, and
+    a Speed or Increment value returns to its origin (the same as the
+    Return to Origin button). Middle-clicking anywhere else still pans.
+    Note: a physical axis in Absolute mode simply follows the controller,
+    so there is nothing to return.
+  * Hats and button pairs drawn as two halves now change color only on the
+    side being pressed (its Positive or Negative color); the other half
+    and the rest of the element stay at rest. It follows real presses on the
+    controller too, not only clicks.
+  * Filters for virtual inputs: the mapping list's filter dropdown has
+    "Virtual Inputs", and the Elements list has a toggle (key icon) that
+    shows only the elements of virtual mappings.
+
+Version 0.12.30: Real hats and real axes get the virtual options
+  * Elements of real Hat X / Hat Y mappings are now drawn and clicked as two
+    halves too (divider line, + and -, only the pressed half takes its
+    color). Clicking a half acts as that direction on the controller's hat.
+    A new element for a Hat Y mapping starts with the vertical split.
+    The "Vertical Split" option is in the element panel as before.
+  * Elements of real Axis (and real Encoder) mappings have every drag mode:
+    Single Axis, Two Axes, Knob, Encoder, with the same options. While you
+    drag, the dragged value replaces the controller's reading for that
+    axis. With Return on Release the controller takes over again when you
+    let go; without it the icon stays where you left it and keeps
+    overriding the controller until you middle-click it (Middle-Click
+    Return) or drag it back. An Encoder-mode drag on an axis gives a speed
+    for as long as you keep turning.
+  * Because every axis element can now be dragged, clicking one on a locked
+    layout moves it; this only affects the value while you drag (default
+    Return on Release).
+
+Version 0.12.31: Icons follow the controller; axes light by side
+  * The icon of a real axis element now follows the controller: Single Axis
+    slides, Two Axes moves in both directions, Knob turns. A real Encoder
+    (two buttons) turns the icon one tick's worth for each tick (limited by
+    Limit Rotation and Sweep if set). Dragging the icon still takes over.
+  * Axis elements light only the active side, like hats: the right (or top)
+    half for a positive value, the left (or bottom) half for a negative one,
+    in the element's Positive / Negative colors. A line divides the halves.
+  * Two Axes elements are divided by an X into four sides. Left/right light
+    for the X axis, top/bottom for the Y axis, each on its own.
+
+Version 0.12.32: Two hats in one element
+  * Hat and button-pair elements have a new "Hat Layout" dropdown (above the
+    mapping row): One Hat (as before) or Two Hats.
+  * Two Hats works like Two Axes: "X Hat" is the mapping for the left (-)
+    and right (+) sides, "Y Hat" the mapping for the bottom (-) and top (+)
+    sides. Each can be a hat (real or virtual) or a button pair (real or
+    virtual), in any mix; button pairs act like hats. An X divides the
+    element into four sides, each lights only when pressed, and + / - mark
+    the ends.
+  * Clicking a side presses it (locked layout, or Alt+click when unlocked):
+    left/right press the X Hat mapping, top/bottom the Y Hat mapping. The
+    diagonals of the X decide which side a click belongs to.
+  * "Vertical Split" is not used with two hats.
+
+Version 0.12.33: Invert and dragging
+  * Fixed: with Invert on in the mapping, dragging an axis icon lit the
+    opposite side. A drag now gives the mapping the opposite of what it
+    shows, so the output, the lit side and the icon all agree (drag right =
+    the lit side and the output go right). Moving the real stick was
+    already correct.
+
+Version 0.12.34: New shapes
+  * The element Shape dropdown has three new choices besides Box and Circle:
+    - D-Pad (Cross): a cross with arms a third of the size wide.
+    - Half Circle: flat side down.
+    - Trigger: a square with a half circle cut out of its top edge.
+    Turn any of them with Rotation (or flip them) to put the flat side or
+    the cut on another edge.
+  * They draw with a border like the other shapes, and clicking only picks
+    them inside the shape (not in the empty corners of a cross).
+  * Lighting follows the shape: the pressed half of a hat, or the sides an
+    X divides a two-axes or two-hats element into, are cut to the shape, and
+    the dividing lines stay inside it.
+
+Version 0.12.35: Fix for the new shapes
+  * Fixed: elements with the D-Pad, Half Circle or Trigger shape stopped the
+    rest of the view from drawing (other elements, the tabs and the bank
+    tabs vanished) and showed no lines or lighting. A name in the code was
+    used twice. The shapes now draw with their border, lighting and
+    dividing lines.
+
+Version 0.12.36: Choose which mapping to copy as a driver
+  * Right-clicking a Two Axes or Two Hats element now lists one Copy as New
+    Driver entry for each mapping: "Copy as New Driver: X Axis (name)" and
+    "Y Axis (name)" (or X Hat / Y Hat). Other elements keep the single entry.
+
+Version 0.12.37: Pictures: show on Positive / Negative X / Y
+  * A picture's "Show When" has four new choices: Positive X, Negative X,
+    Positive Y, Negative Y. X is the element's first mapping (right = +,
+    left = -); Y is its second mapping (Two Axes or Two Hats: up = +,
+    down = -). A hat or button pair counts as pressed or not, an axis by its
+    position. "Fade with Value" follows the X or Y value the choice is for.
+    On an element with one mapping, Positive X and Negative X work like
+    Positive and Negative. The old choices are unchanged.
+
+
+Version 0.12.38
+---------------
+- Every color slot in an element's Colors box (and in the add-on
+  preferences' default colors) now has a checkbox, Positive included. Untick
+  Positive and positive values leave the shape at its Rest color. The label
+  is on the checkbox, with the swatch on the same row.
+- New "Show Divider" checkbox on split hats, button pairs and axes. Untick
+  it to hide the dividing line (or the X in Two Axes mode). The + and -
+  marks stay.
+- Spelling changed to American: "color" everywhere.
+
+Version 0.12.39
+---------------
+- New mapping type: Button Set. Choose "Button Set" as the Source, set how
+  many Buttons it has, and give each its own Device, Button (Learn is the
+  red dot beside it) and Value. Pressing a button sets the output to that
+  button's value. Behavior: "Keep Last Pressed" holds the value of the last
+  button pressed; "While Held" returns to Output Rest when none is held. The
+  usual Smoothing or Timed transition applies. Tick Virtual and the set has
+  no physical buttons: you click them in the controller view instead.
+- In the controller view an element mapped to a Button Set draws the
+  buttons as a grid, the chosen one lit. In the element's settings choose
+  Layout (Columns or Rows) and Count: the other direction follows from the
+  number of buttons. Clicking a button presses it (Alt+click, or with the
+  layout locked, as for other buttons). "Show Value" prints each button's
+  value instead of its number.
+- Virtual buttons as bank switches: a Bank Switch Button now has a "Virtual
+  Button" field. Pick a mapping marked Virtual (a virtual button, or a
+  virtual Button Set with the "Set Button" number) and clicking it in the
+  controller view switches banks, in any of the switch modes. A Button Set
+  of 8 virtual buttons makes a bank selector. With a virtual button chosen,
+  Device and Button are ignored. Renaming the mapping keeps the link.
+- Actions panel: only the selected action is open; click another to open
+  it. Folded actions show just the action type and the input alias. The
+  open one has Input type and Input Alias on one line, Device and Index on
+  the next, then the action's own settings. A new action opens at once.
+  The alias is saved with controller profiles.
+
+Version 0.12.40
+---------------
+- Actions: when an action has no Input Alias, the folded list and the open
+  header show its device and input ("Dev1 Btn 3") instead.
+- Button Set elements: each button can have its own picture. In the
+  element's settings, "Button pictures" lists one picture field per button.
+  A button with no picture is still drawn as a box (a circle when the
+  element's Shape is Circle; Shape None draws only the pictures). A
+  picture is drawn dim and lights up, with an outline, when its button is
+  the chosen one.
+- New Arrangement for Button Set elements: Grid (as before), Pie (wedges
+  around a circle) or Beads (a ring of round buttons). Both start at the
+  top and go clockwise. Clicking works on the wedge or bead you click.
+  Resize and rotate the element to shape the ring (a wider element gives
+  an oval).
+
+Version 0.12.41
+---------------
+- A picture's "Show When" is now a menu that lists only what fits the
+  element:
+    Button (Hold, Toggle, Momentary, Pulse): Always, At Rest, Active.
+    One axis: Always, At Rest, Active, Minimum, Negative, Positive, Maximum.
+    Hat or button pair: Always, At Rest, Active, Minimum, Maximum.
+    Two Axes or Two Hats: Always, At Rest, Active, and Maximum, Positive,
+      Negative and Minimum for X and for Y.
+    Increment, Speed (and Button Set): Always, At Rest, Equals, Greater
+      Than, Less Than.
+  Equals, Greater Than and Less Than compare the mapping's output with the
+  new Compare field (in the output's units). At Rest on these means the
+  output is at its Output Rest value.
+- Minimum and Maximum are drawn when the input is at the end of its travel.
+- Pictures saved with a choice that no longer fits keep working; the menu
+  just does not offer it again.
+
+Version 0.12.42
+---------------
+- Pictures are now stacked the other way: the first picture in the list is
+  on top and the last is the background. (Existing elements keep their
+  list, so their stacking is turned over.)
+- Only one comparison picture shows at a time (Equals, Greater Than,
+  Greater or Equal, Less Than, Less or Equal). Of those whose condition
+  holds, the one whose Compare value is closest to the output wins; for
+  example with Greater Than 5 and Greater Than 10 pictures and a value of
+  12, only the 10 one shows. Pictures set to Always, and the other Show When
+  choices, are not affected.
+- New Show When choices: Greater or Equal, Less or Equal.
+- Margin of Error: Equals has its own (in output units; 0 is automatic).
+  Maximum and Minimum (and their X and Y versions) have one too, as a
+  share of the travel (0.05 is the last 5%).
+- Middle-click return: Alt+middle-click now works too (it started
+  Blender's ruler before). The Middle-Click Return checkbox is no longer
+  greyed out on a locked layout, so it can be set there.
+
+Version 0.12.43
+---------------
+- Middle-click return: the keys are now also registered in Blender's
+  generic "View2D" key map. Blender checks that map before the Node Editor
+  one, and it owns the middle button (pan) and Alt+middle button (ruler),
+  so the clicks never reached BlendJoy. They are only taken over the
+  controller view, over an element with Middle-Click Return ticked; panning
+  works as before everywhere else. The Middle-Click Return checkbox is back
+  where it was in the element's settings.
+- Comparison pictures (Equals, Greater/Less Than or Equal) read the value
+  the drivers read (the "Driver Value"), and use the mapping's Output Rest
+  before an input has run. They also forgive the tiny rounding in the
+  stored Compare value, so 0.10 equals 0.10.
+
+Version 0.12.44
+---------------
+- Encoders have a new mode, Angle (in the Hat Mode list of an Encoder
+  mapping). The output is the angle the encoder has been turned to: from 0
+  up to, but not including, 360, and back to 0 on reaching 360. Turning
+  backwards from 0 goes to 359 and down. Set "Degrees per Tick" (15 is 24
+  ticks to a turn) and "Decimal Places" (0, the default, gives whole
+  numbers). Invert turns the angle the other way. Tick "Degrees" if the
+  driven property is a rotation: the angle in degrees is then handed to the
+  driver as radians.
+- "Return to Origin" and a middle-click on a virtual encoder set the angle
+  back to 0. Output Min and Max do not apply in Angle mode.
+
+Version 0.12.45
+---------------
+- A new mapping starts with no input: Device 0 and Index 0 (none), instead
+  of Device 1, Axis 1. It reads nothing until you Learn an input or type
+  one in; its row in the list says "No input yet". The same goes for the
+  second input of a pair and the two halves of a Multi-Source. Device and
+  Index can be 0 (none) in the fields. Existing mappings are unchanged, and
+  so are copies of a mapping.
+
+Version 0.12.46
+---------------
+7-Axis Transform
+- A new mapping type, "7-Axis Transform", moves, scales, shears and turns
+  an element in the controller view. It has seven channels: Scale X, Scale
+  Y, Position X, Position Y, Shear X, Shear Y and Rotation.
+- Each channel is Virtual by default: you set it with the element's
+  handles. Untick Virtual on a channel to give it a controller input
+  instead: an axis, a hat, a button, a button pair or an encoder. Use Learn
+  Input (or Learn Pair for a button pair or encoder) on that channel. Each
+  channel has its own range (Output Min and Max) and the usual settings of
+  an input (dead zone, curve, smoothing, Speed mode and so on). Output
+  Rest and Min/Max rules are those of any input.
+- Default ranges: scale 0 to 2 (1 is normal size), position -1 to 1 (a
+  fraction of the element's Range, see below), shear -45 to 45 degrees,
+  rotation -180 to 180 degrees. Rotation hands the driver radians, like any
+  mapping with Degrees ticked; the shear is plain degrees.
+- Each channel has its own driver path: the panel lists them as
+  ["Name#SX"], ["Name#SY"], ["Name#PX"], ["Name#PY"], ["Name#HX"],
+  ["Name#HY"] and ["Name#R"], each with a copy button. Renaming the mapping
+  keeps the drivers working. Use a path as a manual driver (ID type Text,
+  "BlendJoy").
+- Add an element for the mapping (Elements > Add) and select it. In the
+  controller view it shows cyan handles:
+    right edge, square      Scale X
+    bottom edge, square     Scale Y
+    top edge (left), diamond  Shear X
+    right edge (low), diamond Shear Y
+    circle on a stem to the left  Rotation (counter-clockwise is positive)
+  The handles work whether or not the tab is locked, and only for channels
+  that are virtual or an axis (dragging a real axis takes over from the
+  controller while the mouse is held, and lets go when it is released).
+  Dragging the element itself in a locked tab (or with Alt) moves it with
+  the Position channels. The Range and Range Y fields of the element set
+  how far a Position of 1 moves it.
+- Pictures, shapes and the divider shear and scale with the element. The
+  element's own Rotation, Shear and Flip (the layout settings in the
+  Transform box) stay as they are; the channels work on top of them, along
+  the element's own axes.
+- Values stay where you leave them. A middle-click on the element (with
+  Middle-Click Return ticked) sends every channel back to the middle of its
+  range: scale 1, no shift, no shear, no rotation.
+- The mapping is saved in profiles, copies with "Copy Configuration" and is
+  listed under its controllers if any channel reads one.
+
+Parents
+- Every element has a Parent menu (above its other settings). An element
+  with a parent follows it: when the parent moves, scales, shears or turns
+  (with a 7-Axis Transform, or an axis or encoder dragged in the view), the
+  children go with it, about the parent's centre. Parents can have parents.
+  A loop is refused.
+- A child's own position is relative to its parent. Drag a child that sits
+  on a turned parent and its Position follows the parent's axes, not the
+  screen's. A child can have its own 7-Axis Transform.
+- Moving a parent in the layout (unlocked) takes its children along. Press
+  Esc to put all of them back. Resizing, rotating or flipping the parent's
+  layout settings does not move its children; only its live movement does.
+- Texts follow their parent's movement and turn; they are not scaled or
+  sheared. Lines and boxes follow all of it.
+- Profiles keep the parent links of elements. Deleting a parent frees its
+  children (they stay where they are).
+
+Version 0.12.47
+---------------
+- Copy as New Driver for every axis of a 7-Axis Transform: right-click the
+  element in the controller view, or the mapping in the list, and choose
+  the channel (Scale X ... Rotation). Then right-click a property and
+  choose "Paste Joystick Driver: Name#SX" (and so on).
+- Dropping picture files from your file manager onto an element in the
+  controller view now adds them to that element's pictures list (an input
+  element or an image). On a Button Set, the picture goes to the button
+  under the drop, and several files fill the following buttons. Dropping
+  on an empty spot still makes a new image element. Locked tabs and banks
+  refuse the drop. (Blender does not let an add-on accept drops on its
+  panels, so the drop target is the element in the view, not the list in
+  the side panel.)
+- Image elements have an input dot on their left, like a Value text: drag
+  from the dot of an input element to the image's dot (or the other way
+  round) to link them. The image then follows that element: a button, axis,
+  hat, Button Set, two axes or two hats. Its pictures' "Show When" list
+  offers the choices that fit what it is linked to, comparisons included
+  (Equals, Greater/Less than, and Or Equal for numbers such as Increment,
+  Speed and Button Sets). The link's wire can be bent with its handles and
+  removed with the X in the image's settings.
+- A Value text connected to an element with several variables shows them
+  all, one per line, as "name: value": the seven channels of a 7-Axis
+  Transform (Scale X, ..., Rotation), or the two mappings of a two-axes or
+  two-hats element, by mapping name. Make the text block tall enough for
+  the lines; its format text is not used for these.
+
+Version 0.12.48
+---------------
+- The Input field of an image element (0.12.47) is replaced by a link: an
+  image has an input dot, and you wire an input element to it. See above.

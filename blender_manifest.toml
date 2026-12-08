@@ -1,10 +1,10 @@
 schema_version = "1.0.0"
 
 id = "blendjoyexp"
-version = "0.12.16"
+version = "0.12.48"
 name = "BlendJoy Experimental"
 tagline = "BlendJoy with a configuration of its own for each collection (experimental)"
-maintainer = "Your Name <you@example.com>"
+maintainer = "MeanGreanHare"
 type = "add-on"
 
 blender_version_min = "5.0.0"

@@ -10,13 +10,16 @@ from bpy.types import Panel, UIList
 
 from . import linuxinput, midiinput
 from .common import (_CARRIER_NAME, _bank_color, _bank_entry, _bank_name,
-                     _abank, _cfg, _coll_by_key, _configured_collections, _linked_state, _rt, _draw_all_row, _scope, _shown_bank, _src,
+                     _abank, _cfg, _coll_by_key, _configured_collections,
+                     _draw_all_row, _is_linked_owner, _linked_state, _rt, _scope,
+                     _shown_bank, _src,
                      _conflict, _driver_path, _eff_source, _guarded,
-                     _is_trigger, _rest_mode,
-                     _matches_filter, _mode_of, _out, _rt)
+                     _is_angle, _is_trigger, _rest_mode,
+                     _matches_filter, _mode_of, _out, _out_scale, _rt)
 from .icons import _icon_error, _icon_id
 from .nicknames import _find_nick, _nick_for
-from .processing import _sub_key
+from .processing import _sub_key, _tr_chan, _TR_TAGS
+from .props import _TR_LABELS
 from .profiles import _profile_is_auto
 
 
@@ -27,7 +30,13 @@ from .profiles import _profile_is_auto
 _COMBINE_SHORT = {"AVERAGE": "avg", "ADD": "+", "SUBTRACT": "-",
                   "MULTIPLY": "x", "MIN": "min", "MAX": "max"}
 _SRC_SHORT = {"AXIS": "Axis", "BUTTON": "Btn", "HAT_X": "HatX",
-              "HAT_Y": "HatY", "WAVE": "Wave", "BUTTON_PAIR": "Pair"}
+              "HAT_Y": "HatY", "WAVE": "Wave", "BUTTON_PAIR": "Pair",
+              "ENCODER": "Enc", "BUTTON_SET": "Set"}
+
+
+_VIRT_NAME = {"BUTTON": "Btn", "AXIS": "Axis", "HAT_X": "Hat",
+              "HAT_Y": "Hat", "WAVE": "Wave", "BUTTON_PAIR": "Pair",
+              "ENCODER": "Enc", "BUTTON_SET": "Set"}
 
 
 def _short_input(sub):
@@ -42,7 +51,7 @@ def _bank_hint(col, s, n):
 
 
 class JOYDRIVER_UL_banks(UIList):
-    """The banks: colour, name, the dot that selects it, mute and duplicate.
+    """The banks: color, name, the dot that selects it, mute and duplicate.
     Drag the handle under the list to make it taller or shorter."""
 
     def draw_item(self, context, layout, data, item, icon, active_data,
@@ -135,12 +144,15 @@ class JOYDRIVER_UL_mappings(UIList):
         row.active = (item.bank == 0 or not _abank(sj)
                       or item.bank == _abank(sj))
         iid = _icon_id(item.icon_path)
-        if iid:
+        if iid:               # (a linked one is greyed out by Blender: no rename)
             row.prop(item, "name", text="", emboss=False, icon_value=iid)
         else:
             row.prop(item, "name", text="", emboss=False, icon="DRIVER")
         if (item.learning or item.learning2 or item.sub_a.learning
-                or item.sub_b.learning):
+                or item.sub_b.learning
+                or (item.source == "TRANSFORM" and any(
+                    _tr_chan(item, t).learning or _tr_chan(item, t).learning2
+                    for t in _TR_TAGS))):
             row.label(text="Listening...", icon="REC")
         else:
             tag = ""
@@ -151,14 +163,30 @@ class JOYDRIVER_UL_mappings(UIList):
                     sw.scale_x = 0.35
                     sw.prop(info, "color", text="")
                 tag = _bank_name(sj, item.bank, short=True) + "  "
-            if item.source == "MULTI":
+            if getattr(item, "virtual", False):
+                kind = _VIRT_NAME.get(item.source, "Input")
+                n = 1 + sum(1 for k in range(min(index, len(data.mappings)))
+                            if data.mappings[k].virtual
+                            and _VIRT_NAME.get(data.mappings[k].source,
+                                               "Input") == kind)
+                row.label(text="%sVirtual %s %d" % (tag, kind, n))
+            elif item.source == "TRANSFORM":
+                row.label(text="%s7-Axis Transform" % tag)
+            elif item.source == "MULTI":
                 row.label(text="%sMulti: %s %s %s" % (
                     tag, _short_input(item.sub_a),
                     _COMBINE_SHORT[item.combine],
                     _short_input(item.sub_b)))
             elif item.source == "WAVE":
                 row.label(text="%sWave %.2f Hz" % (tag, item.wave_freq))
-            elif item.source == "BUTTON_PAIR":
+            elif item.source == "BUTTON_SET":
+                row.label(text="%sButton Set x%d" % (tag, len(item.bset)))
+            elif (item.source not in ("WAVE", "MULTI", "BUTTON_SET")
+                  and (item.device < 1 or item.index < 1)
+                  and (item.source not in ("BUTTON_PAIR", "ENCODER")
+                       or item.index2 < 1)):
+                row.label(text="%sNo input yet" % tag)
+            elif item.source in ("BUTTON_PAIR", "ENCODER"):
                 row.label(text="%sDev%d Btn +%d %s-%d" % (
                     tag, item.device, item.index,
                     "D%d " % item.device2
@@ -173,9 +201,49 @@ class JOYDRIVER_UL_mappings(UIList):
                         if item.device2 != item.device else "",
                         _SRC_SHORT[item.src2], item.index2)
                 row.label(text=text)
-        row.label(text="%+.3f" % _out(_scope(item.id_data), item))
+        row.label(text="" if item.source == "TRANSFORM"
+                  else "%+.3f" % _out(_scope(item.id_data), item))
         row.prop(item, "muted", text="", emboss=False,
                  icon="MUTE_IPO_ON" if item.muted else "MUTE_IPO_OFF")
+
+
+def _draw_tr7(box, src, s, m, key):
+    """The settings of a 7-Axis Transform: one block per channel."""
+    col = box.column()
+    col.prop(m, "bank_pick")
+    col.prop(s, "auto_name")
+    col.label(text="Select its element in the controller view and drag the "
+                   "cyan handles", icon="INFO")
+    for tag in _TR_TAGS:
+        ch = _tr_chan(m, tag)
+        b = box.box()
+        row = b.row(align=True)
+        row.label(text=_TR_LABELS[tag])
+        v = _rt["out"].get(_sub_key(key, tag))
+        if v is not None:
+            k = _out_scale(ch) or 1.0
+            row.label(text="%+.3f" % (v / k))
+        row.prop(ch, "virtual", text="Virtual")
+        c = b.column()
+        c.use_property_split = True
+        if not ch.virtual:
+            c.prop(ch, "source")
+            if ch.source in ("BUTTON_PAIR", "ENCODER"):
+                text = ("Listening..." if (ch.learning or ch.learning2)
+                        else "Learn Pair")
+            else:
+                text = "Listening..." if ch.learning else "Learn Input"
+            c.operator("joydriver.learn", text=text, icon="REC",
+                       depress=ch.learning or ch.learning2).side = tag
+            _draw_input(c, s, ch, False, tag)
+        else:
+            r = c.row(align=True)
+            r.prop(ch, "out_min", text="Min")
+            r.prop(ch, "out_max", text="Max")
+        r = b.row(align=True)
+        r.label(text="Path: " + _driver_path("%s#%s" % (m.name, tag)))
+        r.operator("joydriver.copy_path", text="",
+                   icon="COPYDOWN").channel = tag
 
 
 def _draw_input(col, s, m, top, side=""):
@@ -206,31 +274,72 @@ def _draw_input(col, s, m, top, side=""):
         col.separator()
         col.prop_search(m, "wave_freq_src", s, "mappings")
         col.prop_search(m, "wave_amp_src", s, "mappings")
+    elif m.source == "BUTTON_SET":
+        col.prop(m, "set_count")
+        col.prop(m, "set_mode")
+        box = col.box().column(align=True)
+        virt = getattr(m, "virtual", False)
+        for k, b in enumerate(m.bset):
+            row = box.row(align=True)
+            row.use_property_split = False
+            row.label(text="%d" % (k + 1))
+            if not virt:
+                row.prop(b, "device", text="Dev")
+                row.prop(b, "index", text="Btn")
+                row.operator(
+                    "joydriver.set_learn", text="", icon="REC",
+                    depress=m.learning and m.set_learn == k + 1
+                ).index = k
+            row.prop(b, "value", text="Value")
+        if virt:
+            col.label(text="Click its buttons in the controller view")
+        if top:
+            col.prop(m, "bank_pick")
+        col.separator()
+        col.prop(m, "transition")
+        if m.transition == "TIMED":
+            col.prop(m, "rise_time")
+            col.prop(m, "fall_time")
+            col.prop(m, "ramp_curve")
+        else:
+            col.prop(m, "smoothing")
     else:
-        if m.source == "BUTTON_PAIR":
-            col.label(text="Positive button (+)")
+        if m.source in ("BUTTON_PAIR", "ENCODER"):
+            enc = m.source == "ENCODER"
+            col.label(text="Clockwise button (+1 tick)" if enc
+                      else "Positive button (+)")
             row = col.row(align=True)
             row.use_property_split = False
             row.prop(m, "device")
             row.prop(m, "index")
-            row.operator("joydriver.learn", text="", icon="REC",
-                         depress=m.learning).side = "P"
-            col.label(text="Negative button (-)")
+            if side not in _TR_TAGS:
+                row.operator("joydriver.learn", text="", icon="REC",
+                             depress=m.learning).side = "P"
+            col.label(text="Counter-clockwise button (-1 tick)" if enc
+                      else "Negative button (-)")
             row = col.row(align=True)
             row.use_property_split = False
             row.prop(m, "device2")
             row.prop(m, "index2")
-            row.operator("joydriver.learn", text="", icon="REC",
-                         depress=m.learning2).second = True
-            col.label(text="Neither or both pressed = 0")
+            if side not in _TR_TAGS:
+                row.operator("joydriver.learn", text="", icon="REC",
+                             depress=m.learning2).second = True
+            if enc:
+                if m.hat_mode == "ANGLE":
+                    col.prop(m, "enc_deg")
+                    col.prop(m, "enc_decimals")
+                else:
+                    col.prop(m, "enc_full")
+            else:
+                col.label(text="Neither or both pressed = 0")
         else:
             col.prop(m, "device")
             col.prop(m, "index")
         if top:
             col.prop(m, "bank_pick")
-            if m.source != "BUTTON_PAIR":
+            if m.source not in ("BUTTON_PAIR", "ENCODER"):
                 col.prop(m, "adv_input")
-            if m.adv_input and m.source != "BUTTON_PAIR":
+            if m.adv_input and m.source not in ("BUTTON_PAIR", "ENCODER"):
                 adv = col.box().column(align=True)
                 adv.prop(m, "combine")
                 adv.prop(m, "src2", text="With")
@@ -274,11 +383,13 @@ def _draw_input(col, s, m, top, side=""):
                 col.prop(m, "axis_mode")
             elif eff in ("HAT_X", "HAT_Y"):
                 col.prop(m, "hat_mode")
-            if mode == "STEP":
+            if _is_angle(m):
+                origin_button()                 # back to 0 degrees
+            elif mode == "STEP":
                 step_props()
             elif mode == "RATE":
                 speed_props(eff != "AXIS")
-            if mode != "STEP":
+            if mode != "STEP" and not _is_angle(m):
                 col.prop(m, "deadzone")
                 if not _is_trigger(m):
                     col.prop(m, "axis_range")
@@ -290,8 +401,8 @@ def _draw_input(col, s, m, top, side=""):
                 and not (mode == "STEP"):
             col.prop(m, "invert")
         col.separator()
-        if mode == "RATE":
-            pass                    # Speed mode has no transition to tune
+        if mode == "RATE" or _is_angle(m):
+            pass                    # no transition to tune
         elif eff == "AXIS":
             col.prop(m, "smoothing")
         else:
@@ -310,10 +421,14 @@ def _draw_input(col, s, m, top, side=""):
     # value inside that limit, unlocked removes the limit.
     for name, flag in (("out_max", "uncap_max"), ("out_rest", None),
                        ("out_min", "uncap_min")):
+        if (m.source == "BUTTON_SET" or _is_angle(m)) and (
+                name != "out_rest" or _is_angle(m)):
+            continue                # the values are the buttons' or the angle
         row = col.row(align=True)
         field = row.column(align=True)
         if name == "out_rest":
-            field.active = rest or mode in ("RATE", "STEP")
+            field.active = (rest or mode in ("RATE", "STEP")
+                            or m.source == "BUTTON_SET")
         elif name == "out_min":
             field.active = not rest and not (
                 mode in ("RATE", "STEP") and getattr(m, flag))
@@ -418,7 +533,7 @@ def _draw_banks(layout, s, ss=None, sc=None):
     _draw_all_row(body, s)
     body.template_list("JOYDRIVER_UL_banks", "", s, "bank_info", s,
                        "bank_list_index", rows=6)
-    body.label(text="Colour and name each bank; the dot selects it, the "
+    body.label(text="Color and name each bank; the dot selects it, the "
                     "speaker mutes its drivers")
     body.prop(s, "mute_inactive_banks")
     body.prop(s, "pickup")
@@ -443,7 +558,13 @@ def _draw_banks(layout, s, ss=None, sc=None):
             row.label(text="Press a button...", icon="REC")
         else:
             row.label(text=(sw.alias + "  " if sw.alias else "")
-                      + "Dev%d  Button %d" % (sw.device, sw.button))
+                      + ("Virtual: %s%s" % (sw.virtual,
+                                            " #%d" % sw.virtual_cell
+                                            if sw.virtual in s.mappings
+                                            and s.mappings[sw.virtual].source
+                                            == "BUTTON_SET" else "")
+                         if sw.virtual else
+                         "Dev%d  Button %d" % (sw.device, sw.button)))
         op = row.operator("joydriver.bank_switch_learn", text="Learn",
                           depress=sw.learning)
         op.index = i
@@ -451,8 +572,16 @@ def _draw_banks(layout, s, ss=None, sc=None):
         op.index = i
         col = box.column()
         col.prop(sw, "alias")
-        col.prop(sw, "device")
-        col.prop(sw, "button")
+        vcol = col.column()
+        vcol.active = not sw.virtual
+        vcol.prop(sw, "device")
+        vcol.prop(sw, "button")
+        col.prop_search(sw, "virtual", s, "mappings", text="Virtual Button")
+        vm = s.mappings.get(sw.virtual) if sw.virtual else None
+        if vm is not None and vm.source == "BUTTON_SET":
+            col.prop(sw, "virtual_cell")
+        elif sw.virtual and (vm is None or not vm.virtual):
+            col.label(text="Pick a mapping marked Virtual", icon="ERROR")
         col.prop(sw, "mode")
         if sw.mode in {"SELECT", "MOMENTARY"}:
             col.prop(sw, "target_pick")
@@ -610,10 +739,14 @@ class JOYDRIVER_PT_main(Panel):
         if s.mappings:
             layout.prop(s, "device_filter")
         layout.label(text="Mappings")
+        adata = s                       # where the selected row is kept
+        if src.linked:
+            adata = _linked_state(sc, src.coll) or s
         row = layout.row()
         row.template_list("JOYDRIVER_UL_mappings", "", s, "mappings",
-                          s, "active_index", rows=4)
+                          adata, "active_index", rows=4)
         col = row.column(align=True)
+        col.enabled = not _src(sc).linked       # linked: no add/remove/move
         col.operator("joydriver.mapping_add", icon="ADD", text="")
         col.operator("joydriver.mapping_remove", icon="REMOVE", text="")
         col.operator("joydriver.mapping_duplicate", icon="DUPLICATE", text="")
@@ -629,12 +762,14 @@ class JOYDRIVER_PT_main(Panel):
             layout.label(text="and choose 'Drive with New Joystick Input'.")
             return
 
-        m = s.mappings[min(s.active_index, len(s.mappings) - 1)]
+        m = s.mappings[min(adata.active_index, len(s.mappings) - 1)]
         key = (src.name, m.name)
 
         box = layout.box()
         box.prop(m, "source")           # on top, right above Learn Input
-        if m.source == "MULTI":
+        if m.source == "TRANSFORM":
+            _draw_tr7(box, src, s, m, key)
+        elif m.source == "MULTI":
             col = box.column()
             col.prop(m, "combine")
             col.prop(m, "bank_pick")
@@ -659,8 +794,10 @@ class JOYDRIVER_PT_main(Panel):
                 "--" if vb is None else "%+.3f" % vb))
             col.label(text="Output: %+.4f" % _out(src.name, m))
         else:
+            box.prop(m, "virtual")
             row = box.row(align=True)
-            if m.source == "BUTTON_PAIR":
+            row.enabled = not m.virtual and m.source != "BUTTON_SET"
+            if m.source in ("BUTTON_PAIR", "ENCODER"):
                 text = ("Press the positive button..." if m.learning else
                         "Press the negative button..." if m.learning2
                         else "Learn Pair")
@@ -745,34 +882,48 @@ class JOYDRIVER_PT_actions(Panel):
             layout.label(text=_rt["act_msg"], icon="INFO")
         if not s.actions:
             layout.label(text="Add one, then press a button or hat")
+        sel = _rt["act_sel"].get(_src(context.scene).name, 0)
+        if not 0 <= sel < len(s.actions):
+            sel = 0
         for i, a in enumerate(s.actions):
             box = layout.box()
+            what = ("Keyframe values" if a.kind == "KEY"
+                    else "Jump %+d frames" % a.frames
+                    if a.kind == "STEP"
+                    else "Mute %s" % _bank_name(s, a.mute_bank)
+                    if a.mute_target == "BANK"
+                    else "Mute %s" % (a.mute_mapping or "mapping")
+                    if a.mute_target == "MAPPING"
+                    else "Mute all drivers")
+            who = a.alias or "Dev%d %s %d" % (
+                a.device, "Btn" if a.input == "BUTTON" else
+                a.input.replace("_", " ").title(), a.index)
+            if i != sel:                    # folded: just type and alias
+                op = box.row().operator(
+                    "joydriver.action_select", emboss=False,
+                    text=what + "   (%s)" % who)
+                op.index = i
+                continue
             row = box.row(align=True)
             if a.learning:
                 row.label(text="Press a button or hat...", icon="REC")
             else:
-                what = ("Keyframe values" if a.kind == "KEY"
-                        else "Jump %+d frames" % a.frames
-                        if a.kind == "STEP"
-                        else "Mute %s" % _bank_name(s, a.mute_bank)
-                        if a.mute_target == "BANK"
-                        else "Mute %s" % (a.mute_mapping or "mapping")
-                        if a.mute_target == "MAPPING"
-                        else "Mute all drivers")
-                row.label(text="%s  (Dev%d %s %d)" % (
-                    what, a.device,
-                    "Btn" if a.input == "BUTTON" else
-                    a.input.replace("_", " ").title(), a.index))
+                row.label(text=what + "   (%s)" % who)
             op = row.operator("joydriver.action_learn", text="Learn",
                               depress=a.learning)
             op.index = i
             op = row.operator("joydriver.action_remove", text="", icon="X")
             op.index = i
             col = box.column()
+            col.use_property_split = False
+            row = col.row(align=True)
+            row.prop(a, "input", text="")
+            row.prop(a, "alias", text="", placeholder="Input alias")
+            row = col.row(align=True)
+            row.prop(a, "device")
+            row.prop(a, "index")
+            col.use_property_split = True
             col.prop(a, "kind")
-            col.prop(a, "device")
-            col.prop(a, "input")
-            col.prop(a, "index")
             if a.kind == "KEY":
                 col.prop(a, "advance")
                 col.prop(a, "rec_enabled")

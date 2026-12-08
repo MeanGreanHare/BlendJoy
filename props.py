@@ -64,11 +64,22 @@ def _name_update(self, context):
             del carrier[old]
         if (sc.name, old) in _rt["out"]:
             _rt["out"][(sc.name, new)] = _rt["out"].pop((sc.name, old))
-        for tag in ("A", "B"):
+        for tag in ("A", "B") + _TR_TAGS:
             if (sc.name, old + "#" + tag) in _rt["out"]:
                 _rt["out"][(sc.name, new + "#" + tag)] = _rt["out"].pop(
                     (sc.name, old + "#" + tag))
+            if (old + "#" + tag) in carrier:
+                carrier[new + "#" + tag] = carrier[old + "#" + tag]
+                del carrier[old + "#" + tag]
+                _rewrite_driver_paths(sc, old + "#" + tag, new + "#" + tag)
+        for k in [k for k in _rt["virt_axis"]
+                  if k[0] == sc.name and k[1].startswith(old + "#")]:
+            _rt["virt_axis"][(sc.name, new + k[1][len(old):])] = \
+                _rt["virt_axis"].pop(k)
         _rewrite_driver_paths(sc, old, new)
+        for sw in sc.joydriver.bank_switches:
+            if sw.virtual == old:
+                sw.virtual = new            # a switch follows its button
     self.prev_name = new
 
 
@@ -95,10 +106,16 @@ def _source_update(self, context):
     old, new = self.prev_source, _eff_source(self)
     if new == "MULTI" and not self.multi_init:
         self.multi_init = True
-        self.sub_b.index = 2            # a sensible second input to start
-    if (self.source == "BUTTON_PAIR" and
-            (self.device2, self.index2) == (self.device, self.index)):
+        if self.sub_b.index >= 1:
+            self.sub_b.index = 2        # a sensible second input to start
+    if (self.source in ("BUTTON_PAIR", "ENCODER")
+            and self.index >= 1
+            and (self.device2, self.index2) == (self.device, self.index)):
         self.device2, self.index2 = self.device, self.index + 1
+    if new == "BUTTON_SET" and not len(self.bset):
+        _set_sync(self)
+    if new == "TRANSFORM" and not self.tr_init:
+        _tr_init(self)
     if old != new:
         if (self.out_min, self.out_max) == _default_range(
                 old, self.out_degrees):
@@ -163,6 +180,21 @@ def _source_items(multi):
              "Two buttons that act like a hat: one pushes the value "
              "positive, the other negative"))
         items.append(
+            ("ENCODER", "Encoder",
+             "A rotary encoder: it counts ticks (relative turns) and its "
+             "speed. Two buttons, one for each direction"))
+        items.append(
+            ("BUTTON_SET", "Button Set",
+             "Several buttons, each with its own value. Pressing one sets "
+             "the output to that button's value"))
+        items.append(
+            ("TRANSFORM", "7-Axis Transform",
+             "Seven channels (scale X/Y, position X/Y, shear X/Y, rotation) "
+             "that move, scale, shear and turn an element in the "
+             "controller view. Each channel is virtual (dragged with the "
+             "element's handles) or reads an axis, hat, button pair or "
+             "encoder"))
+        items.append(
             ("MULTI", "Multi-Source",
              "Read two inputs at the same time, each with its own settings, "
              "and combine them"))
@@ -174,14 +206,17 @@ def _input_annotations(multi):
     (Source A and Source B) of a Multi-Source mapping."""
     return {
         "prev_source": StringProperty(options={"HIDDEN"}, default="AXIS"),
-        "device": IntProperty(name="Device", min=1, default=1,
+        "device": IntProperty(name="Device", min=0, default=1,
                             description="Device number, from 1 (see the "
-                                        "device list)"),
+                                        "device list). 0 is none: the "
+                                        "input reads nothing until you "
+                                        "Learn or set it"),
         "source": EnumProperty(
             name="Source", items=_source_items(multi), default="AXIS",
             update=_source_update),
-        "index": IntProperty(name="Index", min=1, default=1,
-                            description="Axis, button or hat number, from 1"),
+        "index": IntProperty(name="Index", min=0, default=1,
+                            description="Axis, button or hat number, from 1. "
+                                        "0 is none"),
         "deadzone": FloatProperty(name="Dead Zone", min=0.0, max=0.99, default=0.05,
                                 subtype="FACTOR"),
         "invert": BoolProperty(name="Invert", default=False),
@@ -222,6 +257,10 @@ def _input_annotations(multi):
                 ("INCREMENT", "Increment",
                  "Each press steps the value: one direction adds the Step, "
                  "the other subtracts it, stopping at Output Min / Max"),
+                ("ANGLE", "Angle",
+                 "Encoders only: the output is the angle the encoder has "
+                 "been turned to, 0 up to (not including) 360, and back to "
+                 "0 after a full turn"),
             ],
             default="ABSOLUTE",
         ),
@@ -433,10 +472,179 @@ def _icon_update(self, context):
     _icon_reset()
 
 
+def _vis_mapping_update(self, context):
+    """An element follows a different mapping: a virtual encoder starts out
+    in Encoder drag mode."""
+    _vis_touch(self, context)
+    try:
+        from .common import _cfg
+        m = _cfg(context.scene).mappings.get(self.mapping)
+        if (m is not None and m.source == "ENCODER"
+                and getattr(m, "virtual", False)
+                and self.drag_mode != "ENCODER"):
+            self.drag_mode = "ENCODER"
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _virtual_update(self, context):
+    """A virtual mapping is a button that only the controller view presses."""
+    if self.virtual:
+        self.learning = False
+        self.learning2 = False
+        if self.source not in ("BUTTON", "WAVE", "HAT_X", "HAT_Y",
+                               "BUTTON_PAIR", "AXIS", "ENCODER",
+                               "BUTTON_SET"):
+            self.source = "BUTTON"
+    _redraw_ui()
+
+
+def _set_sync(m):
+    """Make a Button Set hold exactly `set_count` buttons. New ones follow
+    the last button's number and take the next value."""
+    n = max(1, int(m.set_count))
+    while len(m.bset) > n:
+        m.bset.remove(len(m.bset) - 1)
+    while len(m.bset) < n:
+        last = m.bset[-1] if len(m.bset) else None
+        b = m.bset.add()
+        b.device = last.device if last is not None else m.device
+        b.index = last.index + 1 if last is not None else max(1, m.index)
+        b.value = float(len(m.bset) - 1)
+
+
+def _set_count_update(self, context):
+    _set_sync(self)
+    _redraw_ui()
+
+
+class JOYDRIVER_SetButton(PropertyGroup):
+    """One button of a Button Set mapping."""
+    device: IntProperty(name="Device", min=1, default=1,
+                        description="Device number, from 1")
+    index: IntProperty(name="Button", min=1, default=1,
+                       description="Button number, from 1")
+    value: FloatProperty(
+        name="Value", default=0.0,
+        description="The output while this button is the chosen one (in the "
+                    "mapping's output units)")
+
+
+_TR_TAGS = ("SX", "SY", "PX", "PY", "HX", "HY", "R")
+_TR_LABELS = {"SX": "Scale X", "SY": "Scale Y", "PX": "Position X",
+              "PY": "Position Y", "HX": "Shear X", "HY": "Shear Y",
+              "R": "Rotation"}
+# (Output Min, Output Max): scale is a factor, position a fraction of the
+# element's drag range, shear and rotation are in degrees
+_TR_RANGES = {"SX": (0.0, 2.0), "SY": (0.0, 2.0), "PX": (-1.0, 1.0),
+              "PY": (-1.0, 1.0), "HX": (-45.0, 45.0), "HY": (-45.0, 45.0),
+              "R": (-180.0, 180.0)}
+
+
+def _tr_chan(m, tag):
+    return getattr(m, "t_" + tag.lower())
+
+
+def _tr_init(m):
+    """First use of a 7-Axis Transform: every channel is virtual, with its
+    own range and no dead zone."""
+    m.tr_init = True
+    for tag in _TR_TAGS:
+        ch = _tr_chan(m, tag)
+        ch.virtual = True
+        ch.source = "AXIS"
+        ch.deadzone = 0.0
+        ch.out_degrees = tag == "R"     # drivers get radians for rotation
+        ch.out_min, ch.out_max = _TR_RANGES[tag]
+        ch.device = ch.index = 0
+        ch.device2 = ch.index2 = 0
+        ch.step_mig = True
+        ch.rest_mig = True
+
+
+def _tr_virtual_update(self, context):
+    if self.virtual:
+        self.learning = False
+        self.learning2 = False
+        if self.source != "AXIS":
+            self.source = "AXIS"
+    _redraw_ui()
+
+
+def _tchan_source_items():
+    return [
+        ("AXIS", "Axis", "Analog axis"),
+        ("BUTTON", "Button", "Digital button"),
+        ("HAT_X", "Hat X", "POV hat, horizontal"),
+        ("HAT_Y", "Hat Y", "POV hat, vertical"),
+        ("BUTTON_PAIR", "Button Pair",
+         "Two buttons: one pushes the value positive, the other negative"),
+        ("ENCODER", "Encoder", "A rotary encoder"),
+    ]
+
+
+def _tchan_annotations():
+    a = _input_annotations(True)
+    a["source"] = EnumProperty(
+        name="Source", items=_tchan_source_items(), default="AXIS",
+        update=_source_update)
+    a["device2"] = IntProperty(name="Device", min=0, default=1)
+    a["index2"] = IntProperty(name="Index", min=0, default=1)
+    a["learning2"] = BoolProperty(default=False)
+    a["virtual"] = BoolProperty(
+        name="Virtual", default=True, update=_tr_virtual_update,
+        description="Set by dragging the handles in the controller view, "
+                    "not by a controller")
+    return a
+
+
+class JOYDRIVER_TChan(PropertyGroup):
+    """One channel of a 7-Axis Transform mapping."""
+    __annotations__ = _tchan_annotations()
+
+
 def _mapping_annotations():
+    d = {"tr_init": BoolProperty(options={"HIDDEN"}, default=False)}
+    for t in _TR_TAGS:
+        d["t_" + t.lower()] = PointerProperty(type=JOYDRIVER_TChan)
+    d.update(_mapping_annotations_base())
+    return d
+
+
+def _mapping_annotations_base():
     return {
+        "bset": CollectionProperty(type=JOYDRIVER_SetButton),
+        "set_count": IntProperty(
+            name="Buttons", min=1, max=64, default=4,
+            update=_set_count_update,
+            description="How many buttons the set has"),
+        "set_mode": EnumProperty(
+            name="Behavior", default="LATCH",
+            items=[("LATCH", "Keep Last Pressed",
+                    "The output stays at the last pressed button's value"),
+                   ("HELD", "While Held",
+                    "The output is the pressed button's value, and goes "
+                    "back to Output Rest when none is held")]),
+        "set_learn": IntProperty(options={"HIDDEN"}, default=0, min=0),
         "name": StringProperty(name="Name", default="Input", update=_name_update),
         "prev_name": StringProperty(options={"HIDDEN"}),
+        "enc_deg": FloatProperty(
+            name="Degrees per Tick", default=15.0, min=0.001, max=360.0,
+            description="Angle mode: how many degrees one tick turns the "
+                        "angle (15 is 24 ticks to a turn)"),
+        "enc_decimals": IntProperty(
+            name="Decimal Places", default=0, min=0, max=6,
+            description="Angle mode: how many decimal places the angle has "
+                        "(0 gives whole numbers)"),
+        "enc_full": FloatProperty(
+            name="Full Speed", default=12.0, min=0.5, max=1000.0,
+            description=("Encoder: how many ticks per second count as the "
+                         "full speed (1.0) for Speed mode")),
+        "virtual": BoolProperty(
+            name="Virtual", default=False, update=_virtual_update,
+            description=("Not tied to a physical input: a click on its "
+                         "element in the controller view presses it. Locks "
+                         "Learn Input")),
         "icon_path": StringProperty(
             name="Icon", subtype="FILE_PATH", update=_icon_update,
             description="Image shown in the list instead of the default "
@@ -471,9 +679,9 @@ def _mapping_annotations():
                 ("HAT_X", "Hat X", "POV hat, horizontal"),
                 ("HAT_Y", "Hat Y", "POV hat, vertical"),
             ]),
-        "device2": IntProperty(name="Device", min=1, default=1,
+        "device2": IntProperty(name="Device", min=0, default=1,
                              description="Device number of the second input"),
-        "index2": IntProperty(name="Index", min=1, default=1,
+        "index2": IntProperty(name="Index", min=0, default=1,
                             description="Axis, button or hat number of the "
                                         "second input"),
         "combine": EnumProperty(
@@ -550,11 +758,25 @@ class JOYDRIVER_ConfigItem(PropertyGroup):
     linked: BoolProperty(default=False)
 
 
+@_guarded("linked selection sync")
+def _linked_active_update(self, context):
+    """Selecting a mapping of a linked configuration selects its element in
+    the view (the choice itself is kept on the scene)."""
+    from .common import _LinkedView, _coll_by_key
+    from .visual import _sync_from_mapping
+    coll = _coll_by_key(self.name)
+    if coll is not None:
+        _sync_from_mapping(_LinkedView(coll.joydriver, self))
+    _vis_touch(self, context)
+
+
 class JOYDRIVER_LinkedState(PropertyGroup):
     """What changes while a linked collection's configuration runs. The
     linked data cannot take it, so the scene keeps it."""
     name: StringProperty()
     active_bank: IntProperty(default=0, min=0, max=128)
+    active_index: IntProperty(default=0, min=0,
+                              update=_linked_active_update)
     vis_active_tab: IntProperty(default=0)
     vis_active_elem: IntProperty(default=-1)
     carrier: PointerProperty(type=getattr(bpy.types, "Text", None))
@@ -604,6 +826,11 @@ class JOYDRIVER_Action(PropertyGroup):
     mute_bank: IntProperty(name="Bank", default=1, min=1, max=128)
     mute_mapping: StringProperty(name="Mapping")
     learning: BoolProperty(name="Learning", default=False)
+    alias: StringProperty(
+        name="Input Alias", default="",
+        description="A name for this input (the label on the controller, "
+                    "say). It is shown in the list when the action is "
+                    "folded")
 
 
 _tgt_cache = []
@@ -645,6 +872,15 @@ class JOYDRIVER_BankSwitch(PropertyGroup):
         name="Button Alias", default="",
         description="A name for this button (the label on the controller, "
                     "say). It is shown in the Banks list")
+    virtual: StringProperty(
+        name="Virtual", default="",
+        description="A virtual button (or Button Set) of the mappings list "
+                    "that works as this switch when it is clicked in the "
+                    "controller view. Leave empty to use the Device and "
+                    "Button")
+    virtual_cell: IntProperty(
+        name="Set Button", min=1, default=1,
+        description="Which button of the Button Set presses this switch")
 
 
 def _cfg_items(self, context):
@@ -720,6 +956,8 @@ def _filter_items(self, context):
                       "Mappings that read from this controller"))
     items.append(("MULTI", "Multi-Source",
                   "Multi-Source mappings, whichever controllers they use"))
+    items.append(("VIRTUAL", "Virtual Inputs",
+                  "Mappings driven by clicks in the controller view"))
     items.append(("WAVE", "Waves (no device)",
                   "Wave generators that run on their own"))
     _filter_items_cache = _pad_items(self, "device_filter", items,
@@ -775,14 +1013,14 @@ def _vis_icon_update(self, context):
 
 
 class JOYDRIVER_Bank(PropertyGroup):
-    """A bank's name and colour. Entry n - 1 belongs to bank n."""
+    """A bank's name and color. Entry n - 1 belongs to bank n."""
     name: StringProperty(
         name="Name", default="",
         description="Name of this bank (empty shows Bank 1, Bank 2 ...)")
     color: FloatVectorProperty(
-        name="Colour", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
+        name="Color", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(0.6, 0.6, 0.62),
-        description="Colour that marks this bank in the lists and views")
+        description="Color that marks this bank in the lists and views")
     muted: BoolProperty(
         name="Mute", default=False, update=_mutes_update,
         description="Mute the drivers of this bank")
@@ -808,6 +1046,31 @@ _VIS_SHOW = [
                              "(an axis above 0, a hat right or up, the "
                              "positive button of a pair)"),
     ("NEGATIVE", "Negative", "Drawn while the input is pushed negative"),
+    ("POS_X", "Positive X", "Drawn while the X input (the element's first "
+                            "mapping) is pushed positive: right"),
+    ("NEG_X", "Negative X", "Drawn while the X input is pushed negative: "
+                            "left"),
+    ("POS_Y", "Positive Y", "Drawn while the Y input (the element's second "
+                            "mapping, of Two Axes or Two Hats) is pushed "
+                            "positive: up"),
+    ("NEG_Y", "Negative Y", "Drawn while the Y input is pushed negative: "
+                            "down"),
+    ("MAXIMUM", "Maximum", "Drawn while the input is at its positive end"),
+    ("MINIMUM", "Minimum", "Drawn while the input is at its negative end"),
+    ("MAX_X", "Maximum X", "Drawn while the X input is at its positive end"),
+    ("MIN_X", "Minimum X", "Drawn while the X input is at its negative end"),
+    ("MAX_Y", "Maximum Y", "Drawn while the Y input is at its positive end"),
+    ("MIN_Y", "Minimum Y", "Drawn while the Y input is at its negative end"),
+    ("EQUALS", "Equals", "Drawn while the output value equals the Compare "
+                         "value"),
+    ("GREATER", "Greater Than", "Drawn while the output value is above the "
+                                "Compare value"),
+    ("LESS", "Less Than", "Drawn while the output value is below the "
+                          "Compare value"),
+    ("GREATER_EQ", "Greater or Equal", "Drawn while the output value is "
+                                       "at or above the Compare value"),
+    ("LESS_EQ", "Less or Equal", "Drawn while the output value is at or "
+                                 "below the Compare value"),
 ]
 
 
@@ -854,6 +1117,20 @@ class JOYDRIVER_VLayer(PropertyGroup):
         name="Show When", items=_VIS_SHOW, default="ALWAYS",
         update=_vis_touch,
         description="When this picture is drawn")
+    compare: FloatProperty(
+        name="Compare", default=0.0, update=_vis_touch,
+        description="The value Equals, Greater Than and Less Than compare "
+                    "the output to (in the mapping's output units)")
+    margin: FloatProperty(
+        name="Margin of Error", default=0.0, min=0.0, update=_vis_touch,
+        description="Equals: how far the output may be from the Compare "
+                    "value and still count (in the output's units). 0 is "
+                    "automatic: half a step for Increment, else 0.001")
+    end_margin: FloatProperty(
+        name="Margin of Error", default=0.05, min=0.0, max=0.5,
+        subtype="FACTOR", update=_vis_touch,
+        description="Maximum and Minimum: how close to the end of its "
+                    "travel the input must be (0.05 is the last 5%)")
     opacity: FloatProperty(
         name="Opacity", min=0.0, max=1.0, default=1.0, subtype="FACTOR",
         update=_vis_touch)
@@ -865,6 +1142,14 @@ class JOYDRIVER_VLayer(PropertyGroup):
         name="Keep Aspect", default=True, update=_vis_touch,
         description="Fit the picture inside the element without stretching "
                     "it")
+
+
+class JOYDRIVER_VCell(PropertyGroup):
+    """The picture of one button of a Button Set element."""
+    image: StringProperty(
+        name="Image", subtype="FILE_PATH", update=_vis_image_update,
+        description="PNG (transparency is kept), JPG or SVG file. Without "
+                    "one the button is drawn as a box")
 
 
 class JOYDRIVER_VElem(PropertyGroup):
@@ -892,7 +1177,7 @@ class JOYDRIVER_VElem(PropertyGroup):
         items=[("LEFT", "Left", ""), ("CENTER", "Centre", ""),
                ("RIGHT", "Right", "")])
     text_color: FloatVectorProperty(
-        name="Text Colour", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
+        name="Text Color", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(0.9, 0.9, 0.92), update=_vis_touch)
     shape_saved: StringProperty(options={"HIDDEN"})   # shape before a picture
     x2: FloatProperty(name="End X", default=0.0, update=_vis_touch)
@@ -908,16 +1193,16 @@ class JOYDRIVER_VElem(PropertyGroup):
         items=[("NONE", "None", ""), ("END", "At End", ""),
                ("START", "At Start", ""), ("BOTH", "Both Ends", "")])
     line_color: FloatVectorProperty(
-        name="Line Colour", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
+        name="Line Color", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(0.85, 0.85, 0.9), update=_vis_touch)
     dash: EnumProperty(
         name="Line Style", default="SOLID", update=_vis_touch,
         items=[("SOLID", "Solid", ""), ("DASHED", "Dashed", ""),
                ("DOTTED", "Dotted", "")])
     use_fill: BoolProperty(name="Fill", default=False, update=_vis_touch,
-                           description="Fill the box with a colour")
+                           description="Fill the box with a color")
     fill_color: FloatVectorProperty(
-        name="Fill Colour", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
+        name="Fill Color", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(0.25, 0.3, 0.4), update=_vis_touch)
     fill_opacity: FloatProperty(name="Fill Opacity", default=0.5, min=0.0,
                                 max=1.0, subtype="FACTOR",
@@ -931,6 +1216,106 @@ class JOYDRIVER_VElem(PropertyGroup):
     tab: IntProperty(options={"HIDDEN"})        # uid of the tab it is on
     bank: IntProperty(name="Bank", default=0, min=0, max=128,
                       options={"HIDDEN"}, update=_vis_touch)
+    hat_layout: EnumProperty(
+        name="Hat Layout", update=_vis_touch, default="ONE",
+        items=[("ONE", "One Hat",
+                "The element is split in two halves for one hat or button "
+                "pair"),
+               ("TWO", "Two Hats",
+                "An X splits the element in four: left and right for one "
+                "hat or button pair, top and bottom for another")],
+        description="How a hat or button pair element is divided")
+    mapping_y: StringProperty(
+        name="Mapping (Y)", update=_vis_touch,
+        description="Two-axis: the virtual axis mapping that follows the "
+                    "up and down drag (the Mapping above follows left and "
+                    "right)")
+    drag_mode: EnumProperty(
+        name="Drag Mode", update=_vis_touch, default="LINEAR",
+        items=[("LINEAR", "Single Axis",
+                "The icon slides along one line and moves a virtual axis"),
+               ("STICK", "Two Axes",
+                "The icon moves up, down, left and right (two virtual "
+                "axes)"),
+               ("KNOB", "Knob",
+                "The icon stays put and turns within a limited sweep"),
+               ("ENCODER", "Encoder",
+                "The icon stays put and turns without end; the axis "
+                "follows how fast it is turned")],
+        description="How dragging the element moves its virtual axis")
+    drag_vertical: BoolProperty(
+        name="Vertical", default=False, update=_vis_touch,
+        description="Single axis: drag up and down instead of left and "
+                    "right")
+    drag_range: FloatProperty(
+        name="Range", default=40.0, min=1.0, max=2000.0, update=_vis_touch,
+        description="How far the icon can move from its origin (the axis "
+                    "reaches its maximum there)")
+    drag_circular: BoolProperty(
+        name="Circular Limit", default=True, update=_vis_touch,
+        description="Two axes: keep the icon within the Range as a circle "
+                    "instead of a square")
+    drag_return: BoolProperty(
+        name="Return on Release", default=True, update=_vis_touch,
+        description="Spring back to the origin (and the axis to 0) when "
+                    "the mouse is let go")
+    knob_sweep: FloatProperty(
+        name="Sweep", default=270.0, min=10.0, max=720.0, update=_vis_touch,
+        description="Knob: the full turn from its minimum to its maximum, "
+                    "in degrees")
+    middle_return: BoolProperty(
+        name="Middle-Click Return", default=False, update=_vis_touch,
+        description="Middle-click this element to send its input back to "
+                    "its origin (a dragged icon returns to the middle; a "
+                    "Speed or Increment value returns to its origin)")
+    enc_limit: BoolProperty(
+        name="Limit Rotation", default=False, update=_vis_touch,
+        description="Encoder: stop turning at the end of the Sweep, like a "
+                    "knob (it still counts ticks)")
+    enc_per_rev: BoolProperty(
+        name="Ticks per Rotation", default=False, update=_vis_touch,
+        description="Give the encoder's resolution as ticks per full "
+                    "rotation instead of degrees per tick")
+    enc_ticks_rev: IntProperty(
+        name="Ticks per Full Rotation", default=24, min=2, max=360,
+        update=_vis_touch,
+        description="Encoder: how many ticks one full turn of the icon makes")
+    enc_tick_deg: FloatProperty(
+        name="Degrees per Tick", default=15.0, min=1.0, max=180.0,
+        update=_vis_touch,
+        description="Encoder: how far the icon is turned for one tick")
+    drag_range_y: FloatProperty(
+        name="Range", default=40.0, min=1.0, max=2000.0, update=_vis_touch,
+        description="Two axes: how far the icon can move up and down from "
+                    "its origin")
+    split_vertical: BoolProperty(
+        name="Vertical Split", default=False, update=_vis_touch,
+        description=("How a hat or button pair is split into two click "
+                     "halves: left (negative) and right (positive), or when "
+                     "on, bottom (negative) and top (positive)"))
+    cells: CollectionProperty(type=JOYDRIVER_VCell)
+    set_layout: EnumProperty(
+        name="Arrangement", default="GRID", update=_vis_touch,
+        items=[("GRID", "Grid", "Rows and columns"),
+               ("PIE", "Pie", "Wedges around a circle, the first at the "
+                "top, going clockwise"),
+               ("BEADS", "Beads", "A ring of round buttons, the first at "
+                "the top, going clockwise")])
+    grid_by: EnumProperty(
+        name="Layout", default="COLUMNS", update=_vis_touch,
+        items=[("COLUMNS", "Columns", "Set how many columns the buttons of "
+                "a Button Set are laid out in"),
+               ("ROWS", "Rows", "Set how many rows the buttons of a Button "
+                "Set are laid out in")])
+    grid_lines: IntProperty(
+        name="Count", min=1, max=64, default=2, update=_vis_touch,
+        description="How many columns (or rows) the Button Set is laid "
+                    "out in. The other direction follows from the number "
+                    "of buttons")
+    show_divider: BoolProperty(
+        name="Show Divider", default=True, update=_vis_touch,
+        description="Draw the dividing line (or X) between the halves of a "
+                    "split hat, button pair or axis")
     show_value: BoolProperty(
         name="Show Value", default=False, update=_vis_touch,
         description="Write the mapping's output value on the element")
@@ -953,15 +1338,16 @@ class JOYDRIVER_VElem(PropertyGroup):
         name="Outline", default=False, update=_vis_touch,
         description="Draw a border around the text box")
     wire_color: FloatVectorProperty(
-        name="Wire Colour", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
+        name="Wire Color", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(0.75, 0.8, 0.95), update=_vis_touch,
-        description="Colour of the line that connects this text to its input")
+        description="Color of the line that connects this text to its input")
     wire_thickness: FloatProperty(
         name="Wire Thickness", default=2.5, min=0.5, soft_max=12.0,
         update=_vis_touch,
         description="Thickness of the connecting line (view units)")
     eid: IntProperty(options={"HIDDEN"})          # 0 until something connects
     source_eid: IntProperty(options={"HIDDEN"})   # the element a Value reads
+    parent_eid: IntProperty(options={"HIDDEN"})   # the element this one follows
     visible: BoolProperty(
         name="Visible", default=True, update=_vis_touch,
         description="Show the element in the controller view (it stays in "
@@ -984,7 +1370,7 @@ class JOYDRIVER_VElem(PropertyGroup):
         description="The element is only shown while this bank is active. "
                     "All = always shown")
     mapping: StringProperty(
-        name="Input", update=_vis_touch,
+        name="Input", update=_vis_mapping_update,
         description="The mapping this element follows")
     x: FloatProperty(name="X", default=0.0, update=_vis_touch)
     y: FloatProperty(name="Y", default=0.0, update=_vis_touch)
@@ -994,39 +1380,49 @@ class JOYDRIVER_VElem(PropertyGroup):
         name="Shape", update=_vis_touch, default="BOX",
         items=[("NONE", "None", "Draw only the pictures"),
                ("BOX", "Box", "A rounded box behind the pictures"),
-               ("CIRCLE", "Circle", "A circle behind the pictures")])
+               ("CIRCLE", "Circle", "A circle behind the pictures"),
+               ("CROSS", "D-Pad (Cross)",
+                "A cross, like a D-pad. Turn it with Rotation"),
+               ("HALF", "Half Circle",
+                "A half circle, flat side down. Turn it with Rotation"),
+               ("TRIGGER", "Trigger",
+                "A square with a half circle cut out of its top edge. "
+                "Turn it with Rotation")])
     color: FloatVectorProperty(
         name="Positive", subtype="COLOR_GAMMA", size=3, min=0.0,
         max=1.0, default=(0.35, 0.65, 1.0), update=_vis_touch,
-        description="Colour of the shape as the input moves positive (a "
+        description="Color of the shape as the input moves positive (a "
                     "pressed button counts as positive)")
+    use_pos: BoolProperty(name="Positive", default=True, update=_vis_touch,
+                          description="Color the shape for positive values "
+                                      "(off: it stays at the Rest color)")
     use_rest: BoolProperty(name="Rest", default=False, update=_vis_touch,
-                           description="Use your own colour at rest")
+                           description="Use your own color at rest")
     color_rest: FloatVectorProperty(
         name="Rest", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(0.19, 0.19, 0.21), update=_vis_touch,
-        description="Colour of the shape while the input is at rest")
+        description="Color of the shape while the input is at rest")
     use_neg: BoolProperty(name="Negative", default=False, update=_vis_touch,
-                          description="Use your own colour for negative "
-                                      "values (else the Positive colour)")
+                          description="Use your own color for negative "
+                                      "values (else the Positive color)")
     color_neg: FloatVectorProperty(
         name="Negative", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(1.0, 0.55, 0.25), update=_vis_touch,
-        description="Colour of the shape as the input moves negative")
+        description="Color of the shape as the input moves negative")
     use_max: BoolProperty(name="Maximum", default=False, update=_vis_touch,
-                          description="Use your own colour when the input "
+                          description="Use your own color when the input "
                                       "is at its positive maximum")
     color_max: FloatVectorProperty(
         name="Maximum", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(1.0, 1.0, 1.0), update=_vis_touch,
-        description="Colour of the shape when the input is fully positive")
+        description="Color of the shape when the input is fully positive")
     use_min: BoolProperty(name="Minimum", default=False, update=_vis_touch,
-                          description="Use your own colour when the input "
+                          description="Use your own color when the input "
                                       "is at its negative minimum")
     color_min: FloatVectorProperty(
         name="Minimum", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(1.0, 0.2, 0.2), update=_vis_touch,
-        description="Colour of the shape when the input is fully negative")
+        description="Color of the shape when the input is fully negative")
     show_label: BoolProperty(name="Show Label", default=True,
                              update=_vis_touch)
     layers: CollectionProperty(type=JOYDRIVER_VLayer)
@@ -1045,7 +1441,7 @@ class JOYDRIVER_VTab(PropertyGroup):
     bank: IntProperty(
         name="Bank", min=0, default=0, update=_vis_touch,
         description="Bank this tab belongs to (0 = none). The tab takes "
-                    "the bank's colour, and can open when the bank becomes "
+                    "the bank's color, and can open when the bank becomes "
                     "active (Follow Bank)")
     device: IntProperty(
         name="Device", min=0, default=0, update=_vis_touch,
@@ -1054,7 +1450,7 @@ class JOYDRIVER_VTab(PropertyGroup):
     bank_pick: EnumProperty(
         name="Bank", items=_bank_items, get=_bank_get, set=_bank_set,
         description="All = the tab is not tied to a bank. Otherwise it takes "
-                    "the bank's colour and can open when the bank becomes "
+                    "the bank's color and can open when the bank becomes "
                     "active (Follow Bank)")
     label: StringProperty(
         name="Label", default="", update=_vis_touch,
@@ -1064,11 +1460,11 @@ class JOYDRIVER_VTab(PropertyGroup):
         description="Picture shown on the tab (PNG, JPG or SVG). Empty for "
                     "none")
     use_color: BoolProperty(
-        name="Custom Colour", default=False, update=_vis_touch,
-        description="Colour the tab with its own colour instead of its "
+        name="Custom Color", default=False, update=_vis_touch,
+        description="Color the tab with its own color instead of its "
                     "bank's (a tab with neither is grey)")
     color: FloatVectorProperty(
-        name="Colour", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
+        name="Color", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
         default=(0.45, 0.45, 0.5), update=_vis_touch)
 
 
@@ -1139,6 +1535,10 @@ class JOYDRIVER_Settings(PropertyGroup):
                                description="Show labels and text blocks in the Elements list")
     vis_flt_drawings: BoolProperty(name="Drawings", default=True,
                                    description="Show lines, arrows and boxes in the Elements list")
+    vis_flt_virtual: BoolProperty(
+        name="Virtual Only", default=False,
+        description="Show only the elements of virtual mappings in the "
+                    "Elements list")
     vis_flt_banks: BoolProperty(name="Other Banks", default=True,
                                 description="Show elements of banks other than the active one in the Elements list")
     vis_next_eid: IntProperty(default=1, options={"HIDDEN"})
@@ -1216,11 +1616,11 @@ class JOYDRIVER_Settings(PropertyGroup):
         name="Correct Picture Brightness", default=True,
         update=_vis_fix_update,
         description="Pictures drawn in the view can come out darker than "
-                    "the file. This loads them without the colour "
+                    "the file. This loads them without the color "
                     "conversion. Turn it off if they look too bright")
     vis_show_banks: BoolProperty(
         name="Bank Strip", default=True, update=_vis_touch,
-        description="Show the bank names and colours along the bottom of "
+        description="Show the bank names and colors along the bottom of "
                     "the view")
     vis_label_pos: EnumProperty(
         name="Label Position", default="RIGHT", update=_vis_touch,

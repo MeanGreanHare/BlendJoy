@@ -17,13 +17,16 @@ def _new_mapping(settings, base="Input"):
     m.name = base or "Input"
     m.prev_name = m.name
     for inp in (m, m.sub_a, m.sub_b):
+        inp.device = inp.index = 0  # no input yet: Learn or set it
         inp.step_mig = True         # new inputs use Output Min/Max, not Limit
         inp.rest_mig = True         # and have an Output Rest of their own
+    m.device2 = m.index2 = 0
     settings.active_index = len(settings.mappings) - 1
     return m
 
 
-_SKIP_COPY = {"rna_type", "name", "prev_name", "learning", "learning2", "bank_pick"}
+_SKIP_COPY = {"rna_type", "name", "prev_name", "learning", "learning2", "bank_pick",
+              "set_learn"}
 
 
 def _copy_props(src, dst):
@@ -38,7 +41,10 @@ def _copy_props(src, dst):
             if sub is not None and getattr(dst, pid, None) is not None:
                 _copy_props(sub, getattr(dst, pid))
         elif p.type == "COLLECTION":
-            continue
+            if pid == "bset":
+                dst.bset.clear()
+                for b in src.bset:
+                    _copy_deep(b, dst.bset.add())
         else:
             setattr(dst, pid, getattr(src, pid))
 
@@ -77,7 +83,7 @@ _CFG_VALUES = (
     "bank_count", "active_bank", "bank_all_label", "bank_all_icon",
     "bank_all_lock", "muted_banks", "mute_inactive_banks", "pickup",
     "active_index", "idx_base", "auto_name", "vis_flt_images", "vis_flt_text",
-    "vis_flt_drawings", "vis_flt_banks", "vis_next_eid", "vis_active_tab",
+    "vis_flt_drawings", "vis_flt_banks", "vis_flt_virtual", "vis_next_eid", "vis_active_tab",
     "vis_active_elem", "vis_next_uid", "vis_follow_bank", "vis_snap",
     "vis_grid", "vis_pic_fix", "vis_show_banks", "vis_label_pos",
     "vis_tab_height", "vis_tab_font", "vis_bank_height", "vis_bank_font",

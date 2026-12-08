@@ -17,7 +17,7 @@ from .drivers import _new_mapping
 # Controller profiles (JSON files in the user's extension data folder)
 # --------------------------------------------------------------------------
 
-_ACTION_FIELDS = ("kind", "input", "index", "frames", "advance", "repeat",
+_ACTION_FIELDS = ("kind", "input", "alias", "index", "frames", "advance", "repeat",
                   "mute_target", "mute_bank", "mute_mapping",
                   "rec_enabled", "long_time", "rec_min_change",
                   "rec_interval")
@@ -31,7 +31,7 @@ _PROFILE_FIELDS = ("name", "icon_path", "source", "index", "adv_input", "src2", 
                    "transition", "rise_time", "fall_time", "ramp_curve",
                    "wave_shape", "wave_freq", "wave_amp", "wave_phase",
                    "wave_duty", "wave_gate", "wave_stop", "wave_freq_src",
-                   "wave_amp_src")
+                   "wave_amp_src", "set_mode")
 
 
 # The settings of one input (a Multi-Source mapping stores two of these).
@@ -71,16 +71,36 @@ def _apply_sub(sub, d, idx):
     sub.learning = False
 
 
+_TAGS = ("SX", "SY", "PX", "PY", "HX", "HY", "R")
+
+
+def _tchan(m, tag):
+    return getattr(m, "t_" + tag.lower())
+
+
+def _tchan_dict(ch, idx):
+    d = _sub_dict(ch, idx)
+    d.update(virtual=bool(ch.virtual), device2=ch.device2,
+             index2=ch.index2, device2_same=ch.device2 == ch.device)
+    return d
+
+
 def _belongs_to(m, idx):
     """Whether mapping m belongs in controller idx's profile. A wave
     generator belongs to a controller only if a button of it gates the wave;
     a Multi-Source mapping if either of its inputs is on the controller."""
     if m.source == "MULTI":
         return m.sub_a.device == idx or m.sub_b.device == idx
+    if m.source == "TRANSFORM":
+        return any(not _tchan(m, t).virtual
+                   and idx in (_tchan(m, t).device, _tchan(m, t).device2)
+                   for t in _TAGS)
     if m.source == "WAVE":
         return m.wave_gate != "ALWAYS" and m.device == idx
-    if m.source == "BUTTON_PAIR":
+    if m.source in ("BUTTON_PAIR", "ENCODER"):
         return idx in (m.device, m.device2)
+    if m.source == "BUTTON_SET":
+        return idx in ({b.device for b in m.bset} or {m.device})
     return m.device == idx
 
 _dev_items = []      # kept alive: Blender needs enum item lists to persist
@@ -186,10 +206,11 @@ _VE_FIELDS = ("bank", "visible", "rot", "shear", "flip_x", "flip_y",
               "x2", "y2", "bend", "thickness", "arrow", "shape_saved",
               "dash", "use_fill", "fill_opacity", "corner", "ellipse",
               "x", "y", "w", "h", "shape", "show_label",
-              "use_rest", "use_neg", "use_max", "use_min")
+              "use_pos", "use_rest", "use_neg", "use_max", "use_min",
+              "show_divider", "set_layout", "grid_by", "grid_lines")
 _VE_COLORS = ("color", "color_rest", "color_neg", "color_max", "color_min",
               "text_color", "line_color", "fill_color", "wire_color")
-_VL_FIELDS = ("image", "show", "opacity", "fade", "fit")
+_VL_FIELDS = ("image", "show", "opacity", "fade", "fit", "compare", "margin", "end_margin")
 
 
 def _collect_visual(s, idx, names):
@@ -211,10 +232,14 @@ def _collect_visual(s, idx, names):
                 d[c] = list(getattr(e, c))
             d["layers"] = [{f: getattr(l, f) for f in _VL_FIELDS}
                            for l in e.layers]
+            d["cells"] = [{"image": c.image} for c in e.cells]
             d["handles"] = [[h.u, h.v] for h in e.handles]
             d["wire_handles"] = [[h.u, h.v] for h in e.wire_handles]
             d["link"] = next((k for k, o in enumerate(elems)
                               if e.source_eid and o.eid == e.source_eid), -1)
+            d["parent"] = next((k for k, o in enumerate(elems)
+                                if e.parent_eid and o.eid == e.parent_eid),
+                               -1)
             tab["elements"].append(d)
         out.append(tab)
     return out
@@ -228,7 +253,8 @@ def _export_images(visual, root, stem):
     absdst = os.path.abspath(dst_dir)
     used, names, missing = {}, set(), 0
     layers = [ly for tab in visual for el in tab["elements"]
-              for ly in el["layers"] if ly.get("image")]
+              for ly in el["layers"] + el.get("cells", [])
+              if ly.get("image")]
     for ly in layers:            # pictures already in place keep their name
         src = os.path.abspath(bpy.path.abspath(ly["image"]))
         if os.path.dirname(src) == absdst and os.path.isfile(src):
@@ -304,7 +330,8 @@ def _apply_visual(s, tabs, root, idx):
             if not isinstance(ed, dict):
                 continue
             e = s.vis_elems.add()
-            made.append((len(s.vis_elems) - 1, ed.get("link", -1)))
+            made.append((len(s.vis_elems) - 1, ed.get("link", -1),
+                         ed.get("parent", -1)))
             e.tab = t.uid
             for f in _VE_FIELDS:
                 if f in ed:
@@ -328,6 +355,15 @@ def _apply_visual(s, tabs, root, idx):
                         setattr(e, c, tuple(ed[c]))
                     except (TypeError, ValueError):
                         pass
+            for cd in ed.get("cells", []):
+                cl = e.cells.add()
+                v = cd.get("image", "")
+                if isinstance(v, str) and v.startswith("images/"):
+                    v = os.path.join(root, *v.split("/"))
+                try:
+                    cl.image = v
+                except (TypeError, ValueError):
+                    pass
             for ld in ed.get("layers", []):
                 ly = e.layers.add()
                 for f in _VL_FIELDS:
@@ -340,13 +376,19 @@ def _apply_visual(s, tabs, root, idx):
                             setattr(ly, f, v)
                         except (TypeError, ValueError):
                             pass
-        for gi, li in made:                # connect the Value texts again
+        for gi, li, pi in made:            # connect the Value texts again
             if isinstance(li, int) and 0 <= li < len(made):
                 src = s.vis_elems[made[li][0]]
                 if not src.eid:
                     src.eid = s.vis_next_eid
                     s.vis_next_eid += 1
                 s.vis_elems[gi].source_eid = src.eid
+            if isinstance(pi, int) and 0 <= pi < len(made):
+                par = s.vis_elems[made[pi][0]]      # ... and the parents
+                if not par.eid:
+                    par.eid = s.vis_next_eid
+                    s.vis_next_eid += 1
+                s.vis_elems[gi].parent_eid = par.eid
     s.vis_active_tab = max(0, min(s.vis_active_tab, len(s.vis_tabs) - 1))
     s.vis_active_elem = -1
 
@@ -358,12 +400,18 @@ def _build_profile(s, idx, label):
     maps = [{**{f: getattr(m, f) for f in _PROFILE_FIELDS},
              "device2": m.device2, "device2_same": m.device2 == m.device,
              "sub_a": _sub_dict(m.sub_a, idx),
-             "sub_b": _sub_dict(m.sub_b, idx)}
+             "sub_b": _sub_dict(m.sub_b, idx),
+             "tch": ({t: _tchan_dict(_tchan(m, t), idx) for t in _TAGS}
+                     if m.source == "TRANSFORM" else {}),
+             "bset": [{"here": b.device == idx, "device": b.device,
+                       "index": b.index, "value": b.value}
+                      for b in m.bset]}
             for m in s.mappings if _belongs_to(m, idx)]
     if not maps:
         return None
     switches = [{"button": sw.button, "mode": sw.mode, "target": sw.target,
-                 "alias": sw.alias}
+                 "alias": sw.alias, "virtual": sw.virtual,
+                 "virtual_cell": sw.virtual_cell}
                 for sw in s.bank_switches if sw.device == idx]
     acts = [{f: getattr(a, f) for f in _ACTION_FIELDS}
             for a in s.actions if a.device == idx]
@@ -568,6 +616,28 @@ def _apply_profile(s, stem, idx, preset=False):
                     sub.step_mig = False    # older profile: Limit still to convert
                 if "rest_mig" not in entry[tag]:
                     sub.rest_mig = False    # older profile: Rest still to set
+        if isinstance(entry.get("tch"), dict) and entry["tch"]:
+            m.tr_init = True
+            for t in _TAGS:
+                d = entry["tch"].get(t)
+                if not isinstance(d, dict):
+                    continue
+                ch = _tchan(m, t)
+                ch.virtual = bool(d.get("virtual", True))
+                _apply_sub(ch, d, idx)
+                ch.device2 = idx if d.get("device2_same", True) else int(
+                    d.get("device2", 0))
+                ch.index2 = int(d.get("index2", 0))
+                ch.step_mig = ch.rest_mig = True
+        if isinstance(entry.get("bset"), list):
+            m.set_count = max(1, min(64, len(entry["bset"])))
+            for b, d in zip(m.bset, entry["bset"]):
+                try:
+                    b.device = idx if d.get("here", True) else int(d["device"])
+                    b.index = int(d["index"])
+                    b.value = float(d["value"])
+                except (TypeError, ValueError, KeyError):
+                    pass
         if "step_mig" not in entry:
             m.step_mig = False
         if "rest_mig" not in entry:
@@ -583,7 +653,8 @@ def _apply_profile(s, stem, idx, preset=False):
         for entry in data.get("bank_switches", []):
             sw = s.bank_switches.add()
             sw.device = idx
-            for f in ("button", "mode", "target", "alias"):
+            for f in ("button", "mode", "target", "alias", "virtual",
+                      "virtual_cell"):
                 if f in entry:
                     try:
                         setattr(sw, f, entry[f])

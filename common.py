@@ -99,6 +99,8 @@ _rt = {
     "joys": {},          # device index -> pygame Joystick
     "err": "",           # last error message for the UI
     "toggle": {},        # (scene, mapping) -> bool
+    "enc": {},           # (scope, mapping) -> encoder tick/speed state
+    "enc_ticks": {},     # (scope, mapping) -> ticks waiting to be counted (virtual)
     "last_btn": {},      # (scene, mapping) -> bool
     "pg_missing": False, # pygame import failed: offer the install button
     "install": {"state": "idle", "msg": ""},   # idle/running/done/error
@@ -125,6 +127,21 @@ _rt = {
     "need_scan": True,   # force a rescan on the next tick
     "auto_msg": "",      # last auto-load message for the UI
     "out": {},           # (scope, mapping) -> current output value
+    "virt_btn": {},      # (device, button) -> clicks holding it down in the view
+    "virt_neg": {},      # (scope, mapping) -> clicks on the negative half of a virtual hat
+    "virt_axis": {},     # (scope, mapping) -> value (-1..1) of a dragged virtual axis
+    "virt_axis_exp": {}, # (scope, mapping) -> time an encoder value runs out
+    "virt_pose": {},     # (scope, mapping) -> (dx, dy, rot) the dragged icon is shown at
+    "virt_hat_p": {},    # (source, device, hat) -> clicks on the positive half of a real hat
+    "virt_hat_n": {},    # (source, device, hat) -> clicks on the negative half
+    "virt_over": set(),  # (scope, mapping) real axes a drag is overriding
+    "live_pose": {},     # (scope, mapping) -> (dx, dy, rot) an icon shows for a real axis
+    "enc_turns": {},     # (scope, mapping) -> ticks an encoder has counted in all
+    "enc_angle": {},     # (scope, mapping) -> an Angle-mode encoder's degrees
+    "set_st": {},        # (scope, mapping) -> a Button Set's pressed state
+    "set_on": {},        # (scope, mapping) -> its chosen button (1-based, 0 none)
+    "act_sel": {},       # scene name -> the action shown open in the panel
+    "virt_map": {},      # (scope, mapping) -> clicks holding a virtual mapping
     "mirrors": {},       # linked configuration -> (time, Texts its drivers read)
     "linked_err": {},    # linked configuration -> why its carrier could not be written
     "ol_last": {},       # scene -> (active object, active collection) last seen
@@ -203,7 +220,7 @@ def _global_carrier():
 
 
 _LINKED_OWN = ("active_bank", "drivers_muted", "vis_active_tab",
-               "vis_active_elem")
+               "vis_active_elem", "active_index")
 
 
 class _LinkedView:
@@ -502,7 +519,7 @@ def _rewrite_driver_paths(scene, old, new):
 # resting at 0); buttons are on/off (0..1).
 _DEFAULT_RANGE = {"AXIS": (-1.0, 1.0), "HAT_X": (-1.0, 1.0),
                   "HAT_Y": (-1.0, 1.0), "WAVE": (-1.0, 1.0),
-                  "BUTTON": (0.0, 1.0)}
+                  "BUTTON": (0.0, 1.0), "BUTTON_SET": (0.0, 1.0)}
 
 
 def _mute_for(s, m):
@@ -532,6 +549,7 @@ def _sync_config_list(scene):
             st.name = c.name_full
             st.active_bank = c.joydriver.active_bank
             st.drivers_muted = c.joydriver.drivers_muted
+            st.active_index = c.joydriver.active_index
             st.vis_active_tab = c.joydriver.vis_active_tab
             st.vis_active_elem = c.joydriver.vis_active_elem
     want = [("", True, False)] + [(c.name_full, False, not _is_writable(c))
@@ -749,17 +767,24 @@ def _clear_learning(s):
     for m in s.mappings:
         m.learning = False
         m.learning2 = False
+        m.set_learn = 0
         m.sub_a.learning = False
         m.sub_b.learning = False
+        if m.source == "TRANSFORM":
+            for tag in ("sx", "sy", "px", "py", "hx", "hy", "r"):
+                ch = getattr(m, "t_" + tag)
+                ch.learning = False
+                ch.learning2 = False
 
 
 def _eff_source(m):
     """The kind of input a mapping behaves as. With Advanced Input a pair
     acts as an axis if either input is an axis, else as a hat if either is
     a hat, else as a button."""
-    if m.source == "BUTTON_PAIR":
+    if m.source in ("BUTTON_PAIR", "ENCODER"):
         return "HAT_X"                  # -1 / 0 / +1, so it works like a hat
-    if m.source in ("WAVE", "MULTI") or not getattr(m, "adv_input", False):
+    if (m.source in ("WAVE", "MULTI", "TRANSFORM")
+            or not getattr(m, "adv_input", False)):
         return m.source
     kinds = (m.source, m.src2)
     if "AXIS" in kinds:
@@ -774,10 +799,23 @@ def _mapping_devices(m):
     its own (see _filter_key) and an always-running wave has none."""
     if m.source == "MULTI":
         return set()
+    if m.source == "TRANSFORM":
+        devs = set()
+        for t in ("sx", "sy", "px", "py", "hx", "hy", "r"):
+            ch = getattr(m, "t_" + t)
+            if not ch.virtual:
+                devs.add(ch.device)
+                if ch.source in ("BUTTON_PAIR", "ENCODER"):
+                    devs.add(ch.device2)
+        devs.discard(0)
+        return devs
     if m.source == "WAVE":
         return set() if m.wave_gate == "ALWAYS" else {m.device}
+    if m.source == "BUTTON_SET":
+        return set() if getattr(m, "virtual", False) else (
+            {b.device for b in m.bset} or {m.device})
     devs = {m.device}
-    if m.source == "BUTTON_PAIR" or getattr(m, "adv_input", False):
+    if m.source in ("BUTTON_PAIR", "ENCODER") or getattr(m, "adv_input", False):
         devs.add(m.device2)
     return devs
 
@@ -789,7 +827,9 @@ def _matches_filter(m, f):
     if f in ("", "ALL"):
         return True
     if f == "MULTI":
-        return m.source == "MULTI"
+        return m.source in ("MULTI", "TRANSFORM")
+    if f == "VIRTUAL":
+        return bool(getattr(m, "virtual", False))
     if f == "WAVE":
         return m.source == "WAVE" and m.wave_gate == "ALWAYS"
     try:
@@ -805,6 +845,11 @@ def _is_trigger(m):
             and not getattr(m, "adv_input", False))
 
 
+def _is_angle(m):
+    """An encoder in Angle mode: its output is the angle it was turned to."""
+    return m.source == "ENCODER" and getattr(m, "hat_mode", "") == "ANGLE"
+
+
 def _is_hat(m):
     return _eff_source(m) in ("HAT_X", "HAT_Y")
 
@@ -813,6 +858,10 @@ def _mode_of(m):
     """What an input does with its value: "RATE" (Speed mode: the input sets
     how fast the value moves), "STEP" (Increment: presses step the value),
     or None (Absolute / Hold / Toggle / Momentary and so on)."""
+    if m.source == "ENCODER":           # Speed, or else a step for each tick
+        if getattr(m, "hat_mode", "") == "ANGLE":
+            return None
+        return "RATE" if getattr(m, "hat_mode", "") == "RATE" else "STEP"
     eff = _eff_source(m)
     if eff == "AXIS":
         mode = getattr(m, "axis_mode", "ABSOLUTE")
@@ -886,12 +935,12 @@ def _conflict():
 
 
 # --------------------------------------------------------------------------
-# Bank names and colours
+# Bank names and colors
 # --------------------------------------------------------------------------
 
 MAX_BANKS = 128
 
-# Default bank colours (sRGB, as shown in the colour swatches).
+# Default bank colors (sRGB, as shown in the color swatches).
 _BANK_COLORS = (
     (0.90, 0.30, 0.30), (0.95, 0.60, 0.25), (0.92, 0.82, 0.30),
     (0.60, 0.82, 0.30), (0.30, 0.75, 0.40), (0.25, 0.75, 0.68),
@@ -930,7 +979,7 @@ class _AllEntry:
 
 
 def _bank_entry(s, n):
-    """The name/colour entry of bank `n` (1-based; 0 is "All"), or None while
+    """The name/color entry of bank `n` (1-based; 0 is "All"), or None while
     it has not been created yet (the poll timer creates them; drawing must
     not)."""
     try:
@@ -965,6 +1014,33 @@ def _bank_name(s, n, short=False):
     if not name:
         name = ("B%d" if short else "Bank %d") % n
     return name + _owner_suffix(s)
+
+
+def _copy_mapping_driver(context, src, name):
+    """"Copy as New Driver": remember mapping `name` of configuration `src`
+    so that right-clicking a property offers to paste a driver for it.
+    Returns a message, or None when the mapping is gone."""
+    s = src.joydriver
+    k = next((k for k, m in enumerate(s.mappings)
+              if m.name == name.split("#")[0]), -1)
+    if k < 0:
+        return None
+    s.active_index = k
+    carrier = _carrier(src)
+    try:
+        if name not in carrier:
+            carrier[name] = _rt["out"].get((src.name, name), 0.0)
+    except Exception:  # noqa: BLE001
+        pass
+    _rt["copied_driver"] = name
+    context.window_manager.clipboard = _driver_path(name)
+    return ("Copied the driver for '%s'. Right-click a property and choose "
+            "'Paste Joystick Driver: %s'" % (name, name))
+
+
+def _is_linked_owner(idb):
+    """Whether datablock `idb` (the owner of a configuration) is linked."""
+    return getattr(idb, "library", None) is not None
 
 
 def _abank(s):
@@ -1041,7 +1117,7 @@ def _toggle_bank_mute(s, n):
 
 
 def _bank_color(s, n):
-    """A bank's colour as an (r, g, b) tuple of 0..1 sRGB values."""
+    """A bank's color as an (r, g, b) tuple of 0..1 sRGB values."""
     e = _bank_entry(s, n)
     if e is not None:
         return tuple(e.color)

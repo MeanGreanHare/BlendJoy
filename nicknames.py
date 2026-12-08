@@ -140,7 +140,7 @@ def _auto_name(s, m):
     if m.source == "MULTI":
         parts = [(m.sub_a.device, m.sub_a.source, m.sub_a.index),
                  (m.sub_b.device, m.sub_b.source, m.sub_b.index)]
-    elif m.source == "BUTTON_PAIR":
+    elif m.source in ("BUTTON_PAIR", "ENCODER"):
         parts = [(m.device, "BUTTON", m.index),
                  (m.device2, "BUTTON", m.index2)]
     else:
@@ -160,7 +160,7 @@ def _apply_auto_name(sc, m):
     on. Waves keep their names. Renaming goes through the mapping's name
     handling, which keeps names unique and re-points its drivers."""
     s = sc.joydriver
-    if not s.auto_name or m.source == "WAVE":
+    if not s.auto_name or m.source in ("WAVE", "BUTTON_SET", "TRANSFORM"):
         return False
     new = _auto_name(_dev(sc), m)
     if new and new != m.name:

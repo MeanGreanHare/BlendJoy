@@ -16,7 +16,7 @@ from bpy.props import (
 from bpy.types import Operator
 
 from . import midiinput
-from .common import (_carrier, _cfg, _coll_by_key, _drive_allowed, _scope_key, _src_for_collection, _src_of, _clear_learning, _driver_path, _rt,
+from .common import (_carrier, _cfg, _coll_by_key, _copy_mapping_driver, _drive_allowed, _scope_key, _src_for_collection, _src_of, _clear_learning, _driver_path, _rt,
                      _redraw_ui, _shown_bank, _src, _sync_config_list,
                      _toggle_bank_mute)
 from .devices import (
@@ -48,8 +48,8 @@ from .profiles import (
     _read_profiles,
     _safe_filename,
 )
-from .processing import _return_origin
-from .props import _ACTION_KINDS
+from .processing import _return_origin, _tr_chan, _TR_TAGS
+from .props import _ACTION_KINDS, _TR_LABELS
 from .drivers import (
     _copy_config,
     _duplicate_mapping,
@@ -416,6 +416,24 @@ def _inspect_lines(context):
     return lines
 
 
+def _unlinked(cls):
+    """Class decorator: the operator is unavailable while the selected
+    configuration is a linked (read-only) one."""
+    old = cls.__dict__.get("poll")
+    old = old.__func__ if old is not None else None
+
+    def poll(klass, context):
+        try:
+            if _src(context.scene).linked:
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+        return True if old is None else old(klass, context)
+    cls.poll = classmethod(poll)
+    return cls
+
+
+@_unlinked
 class JOYDRIVER_OT_mapping_add(Operator):
     bl_idname = "joydriver.mapping_add"
     bl_label = "Add Mapping"
@@ -426,6 +444,7 @@ class JOYDRIVER_OT_mapping_add(Operator):
         return {"FINISHED"}
 
 
+@_unlinked
 class JOYDRIVER_OT_mapping_duplicate(Operator):
     bl_idname = "joydriver.mapping_duplicate"
     bl_label = "Duplicate Mapping"
@@ -447,7 +466,7 @@ class JOYDRIVER_OT_mapping_duplicate(Operator):
 class JOYDRIVER_OT_bank_duplicate(Operator):
     bl_idname = "joydriver.bank_duplicate"
     bl_label = "Duplicate Bank"
-    bl_description = ("Copy this bank, with its name, colour and all its "
+    bl_description = ("Copy this bank, with its name, color and all its "
                       "mappings, into a new bank at the end of the list")
     bl_options = {"REGISTER", "UNDO"}
 
@@ -462,6 +481,7 @@ class JOYDRIVER_OT_bank_duplicate(Operator):
         return {"FINISHED"}
 
 
+@_unlinked
 class JOYDRIVER_OT_mapping_remove(Operator):
     bl_idname = "joydriver.mapping_remove"
     bl_label = "Remove Mapping"
@@ -478,6 +498,7 @@ class JOYDRIVER_OT_mapping_remove(Operator):
         return {"FINISHED"}
 
 
+@_unlinked
 class JOYDRIVER_OT_mapping_move(Operator):
     bl_idname = "joydriver.mapping_move"
     bl_label = "Move Mapping"
@@ -533,12 +554,35 @@ class JOYDRIVER_OT_learn(Operator):
     def execute(self, context):
         s = _cfg(context.scene)
         m = s.mappings[s.active_index]
+        if getattr(m, "virtual", False):
+            self.report({"INFO"}, "'%s' is virtual: it has no physical input "
+                        "to learn" % m.name)
+            return {"CANCELLED"}
+        if m.source == "BUTTON_SET":
+            self.report({"INFO"}, "Use the Learn buttons beside each button "
+                        "of the set")
+            return {"CANCELLED"}
         if self.second:
             was2 = m.learning2
             _clear_learning(s)
             m.learning2 = not was2
             if m.learning2:
                 context.scene.joydriver.enabled = True
+            return {"FINISHED"}
+        if m.source == "TRANSFORM" and self.side in _TR_TAGS:
+            ch = _tr_chan(m, self.side)
+            if getattr(ch, "virtual", False):
+                self.report({"INFO"}, "That channel is virtual: turn off "
+                            "Virtual to give it a controller input")
+                return {"CANCELLED"}
+            was = ch.learning or ch.learning2
+            _clear_learning(s)
+            ch.learning = not was
+            if ch.learning:
+                context.scene.joydriver.enabled = True
+                if ch.source in ("BUTTON_PAIR", "ENCODER"):
+                    _rt["pair_one"].discard((_src(context.scene).name,
+                                             m.name + "#" + self.side))
             return {"FINISHED"}
         target = {"A": m.sub_a, "B": m.sub_b}.get(self.side, m)
         pkey = (_src(context.scene).name, getattr(m, "name", ""))
@@ -559,19 +603,48 @@ class JOYDRIVER_OT_learn(Operator):
         return {"FINISHED"}
 
 
+class JOYDRIVER_OT_set_learn(Operator):
+    bl_idname = "joydriver.set_learn"
+    bl_label = "Learn Button"
+    bl_description = "Press a joystick button to assign it to this button " \
+                     "of the set"
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return len(_cfg(context.scene).mappings) > 0
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        m = s.mappings[s.active_index]
+        if m.source != "BUTTON_SET" or getattr(m, "virtual", False):
+            return {"CANCELLED"}
+        was = m.learning and m.set_learn == self.index + 1
+        _clear_learning(s)
+        if not was:
+            m.set_learn = self.index + 1
+            m.learning = True
+            context.scene.joydriver.enabled = True
+        return {"FINISHED"}
+
+
 class JOYDRIVER_OT_copy_path(Operator):
     bl_idname = "joydriver.copy_path"
     bl_label = "Copy Driver Path"
     bl_description = ('Copy the data path for a manual driver '
                       '(Prop: ID type Text, name "BlendJoy")')
 
+    channel: StringProperty(default="", options={"HIDDEN", "SKIP_SAVE"})
+
     def execute(self, context):
         s = _cfg(context.scene)
         if not s.mappings:
             return {"CANCELLED"}
         m = s.mappings[s.active_index]
-        context.window_manager.clipboard = _driver_path(m.name)
-        self.report({"INFO"}, "Copied: " + _driver_path(m.name))
+        name = m.name + ("#" + self.channel if self.channel else "")
+        context.window_manager.clipboard = _driver_path(name)
+        self.report({"INFO"}, "Copied: " + _driver_path(name))
         return {"FINISHED"}
 
 
@@ -601,7 +674,12 @@ class JOYDRIVER_OT_drive_property(Operator):
                         "inside it); this configuration only drives its own "
                         "collection" % (idb.name, sc.coll.name))
             return {"CANCELLED"}
-        named = s.mappings.get(self.mapping) if self.mapping else None
+        base = self.mapping.split("#")[0] if self.mapping else ""
+        named = s.mappings.get(base) if base else None
+        if named is not None and "#" in self.mapping and (
+                named.source != "TRANSFORM"
+                or self.mapping.split("#")[1] not in _TR_TAGS):
+            named = None
         if sc.linked and named is None:
             if not s.mappings:
                 self.report({"ERROR"}, "The linked configuration has no "
@@ -615,7 +693,9 @@ class JOYDRIVER_OT_drive_property(Operator):
         else:
             m = s.mappings[s.active_index]
         try:
-            n = _add_driver(idb, path, prop, sc, m.name, index)
+            n = _add_driver(idb, path, prop, sc,
+                            self.mapping if named is not None else m.name,
+                            index)
         except Exception as e:  # noqa: BLE001
             self.report({"ERROR"}, "Could not add driver: %s" % e)
             return {"CANCELLED"}
@@ -624,12 +704,35 @@ class JOYDRIVER_OT_drive_property(Operator):
             m.learning = True
             _clear_learning(s)
             m.learning = True
+        dname = self.mapping if named is not None else m.name
         where = ("component %d" % index if index >= 0
                  else "%d channel%s" % (n, "" if n == 1 else "s"))
         self.report({"INFO"}, "Driver added (%s) <- '%s'%s" % (
-            where, m.name,
+            where, dname,
             " - move a control to assign it"
             if self.use_new and not sc.linked else ""))
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_copy_mapping_driver(Operator):
+    bl_idname = "joydriver.copy_mapping_driver"
+    bl_label = "Copy as New Driver"
+    bl_description = ("Copy this mapping as a driver. Then right-click any "
+                      "property and choose 'Paste Joystick Driver: <name>'")
+
+    mapping: StringProperty(default="", options={"HIDDEN", "SKIP_SAVE"})
+    owner: StringProperty(default="", options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        coll = _coll_by_key(self.owner) if self.owner else None
+        src = (_src_for_collection(context.scene, coll) if coll is not None
+               else _src_of(context.scene))
+        msg = _copy_mapping_driver(context, src, self.mapping)
+        if msg is None:
+            self.report({"WARNING"}, "'%s' is not a mapping any more"
+                        % self.mapping)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
         return {"FINISHED"}
 
 
@@ -962,6 +1065,7 @@ class JOYDRIVER_OT_action_add(Operator):
     def execute(self, context):
         s = _cfg(context.scene)
         a = s.actions.add()
+        _rt["act_sel"][_src(context.scene).name] = len(s.actions) - 1
         a.kind = self.kind
         a.frames = self.frames
         a.rec_enabled = self.kind == "KEY"
@@ -987,6 +1091,19 @@ class JOYDRIVER_OT_action_remove(Operator):
             for k in [k for k in table if k[0] == sc.name]:
                 del table[k]
         _rec_stop()
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_action_select(Operator):
+    bl_idname = "joydriver.action_select"
+    bl_label = "Open Action"
+    bl_description = "Show this action's settings"
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        _rt["act_sel"][_src(context.scene).name] = self.index
+        _redraw_ui()
         return {"FINISHED"}
 
 
@@ -1090,15 +1207,74 @@ class JOYDRIVER_OT_profile_open_folder(Operator):
 
 
 def _context_menu(self, context):
+    bp = getattr(context, "button_pointer", None)
+    if bp is not None and getattr(bp.rna_type, "identifier", "") == \
+            "JOYDRIVER_Mapping":        # right-click on a row of the list
+        owner = bp.id_data
+        self.layout.separator()
+        op = self.layout.operator(JOYDRIVER_OT_copy_mapping_driver.bl_idname,
+                                  text="Copy as New Joystick Driver: %s"
+                                  % bp.name, icon="DRIVER")
+        op.mapping = bp.name
+        op.owner = owner.name_full if \
+            owner.rna_type.identifier == "Collection" else ""
+        if bp.source == "TRANSFORM":
+            for tag in _TR_TAGS:
+                op = self.layout.operator(
+                    JOYDRIVER_OT_copy_mapping_driver.bl_idname,
+                    text="Copy as New Joystick Driver: %s (%s)" % (
+                        _TR_LABELS[tag], bp.name), icon="DRIVER")
+                op.mapping = "%s#%s" % (bp.name, tag)
+                op.owner = owner.name_full if \
+                    owner.rna_type.identifier == "Collection" else ""
+        return
+    prop_ = getattr(context, "button_prop", None)
+    if bp is not None and prop_ is not None and \
+            prop_.identifier == "active_index" and \
+            getattr(bp.rna_type, "identifier", "") in (
+                "JOYDRIVER_Settings", "JOYDRIVER_LinkedState"):
+        # the row itself (not its name): Blender offers to copy the list's
+        # selection property as a driver; offer the selected mapping instead
+        owner = bp.id_data
+        if bp.rna_type.identifier == "JOYDRIVER_LinkedState":
+            coll = _coll_by_key(bp.name)
+            cfg = coll.joydriver if coll is not None else None
+            okey = bp.name
+        else:
+            cfg = bp
+            okey = owner.name_full if \
+                owner.rna_type.identifier == "Collection" else ""
+        if cfg is not None and len(cfg.mappings):
+            m_ = cfg.mappings[min(bp.active_index, len(cfg.mappings) - 1)]
+            self.layout.separator()
+            op = self.layout.operator(
+                JOYDRIVER_OT_copy_mapping_driver.bl_idname,
+                text="Copy as New Joystick Driver: %s" % m_.name,
+                icon="DRIVER")
+            op.mapping = m_.name
+            op.owner = okey
+        return
     if _target_from_context(context) is None:
         return
     layout = self.layout
     layout.separator()
     s = _cfg(context.scene)
     if _src(context.scene).linked:      # linked: its mappings only, no new
-        for m_ in list(s.mappings)[:16]:
+        copied = _rt.get("copied_driver", "")
+        if copied and s.mappings.get(copied.split("#")[0]) is not None:
             op = layout.operator(JOYDRIVER_OT_drive_property.bl_idname,
-                                 text="Drive with Joystick: %s" % m_.name,
+                                 text="Paste Joystick Driver: %s" % copied,
+                                 icon="PASTEDOWN")
+            op.use_new = False
+            op.mapping = copied
+        act = _src(context.scene).joydriver.active_index
+        order = sorted(range(len(s.mappings)), key=lambda i: i != act)
+        for i_ in order[:16]:
+            m_ = s.mappings[i_]
+            op = layout.operator(JOYDRIVER_OT_drive_property.bl_idname,
+                                 text="Drive with Joystick: %s%s" % (
+                                     m_.name, "  (selected)" if i_ == act
+                                     else ""),
                                  icon="DRIVER")
             op.use_new = False
             op.mapping = m_.name
@@ -1107,7 +1283,7 @@ def _context_menu(self, context):
                          text="Drive with New Joystick Input", icon="DRIVER")
     op.use_new = True
     copied = _rt.get("copied_driver", "")
-    if copied and s.mappings.get(copied) is not None:
+    if copied and s.mappings.get(copied.split("#")[0]) is not None:
         op = layout.operator(JOYDRIVER_OT_drive_property.bl_idname,
                              text="Paste Joystick Driver: %s" % copied,
                              icon="PASTEDOWN")

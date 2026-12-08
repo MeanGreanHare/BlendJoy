@@ -7,9 +7,9 @@ import time
 
 import bpy
 
-from .common import (_bounds, _eff_source, _is_hat, _is_trigger, _low, _mode_of,
+from .common import (_bounds, _eff_source, _is_angle, _is_hat, _is_trigger, _low, _mode_of,
                      _out_scale, _rt, _zero)
-from .devices import _combine, _read
+from .devices import _combine, _read, _read_raw, _virt_down
 
 
 # --------------------------------------------------------------------------
@@ -110,9 +110,13 @@ def _wave_t(m, key, now, carrier):
     else:
         j = _rt["joys"].get(m.device)
         try:
-            down = bool(j.get_button(_zero(m.index))) if j else False
+            if getattr(m, "virtual", False):    # the gate is a click
+                raise KeyError
+            down = (_virt_down(m.device, m.index)
+                    or (bool(j.get_button(_zero(m.index))) if j else False))
         except Exception:  # noqa: BLE001
-            down = False
+            down = _rt["virt_map"].get(key, 0) > 0 and getattr(
+                m, "virtual", False)
         if m.wave_gate == "TOGGLE":
             if down and not st["btn"]:
                 st["on"] = not st["on"]
@@ -299,12 +303,133 @@ def _rate_step(m, key, now, min_change, cur, rate, k, to_origin=False):
     return cur, False
 
 
+def _virt_axis_val(key, real=False):
+    """The value a dragged axis element gives, or None when a real axis's
+    override has run out (an encoder-style speed that stopped)."""
+    val = _rt["virt_axis"].get(key, 0.0)
+    exp = _rt["virt_axis_exp"].get(key)
+    if exp is not None and time.perf_counter() > exp:
+        _rt["virt_axis"][key] = 0.0
+        _rt["virt_axis_exp"].pop(key, None)
+        if real:
+            _rt["virt_over"].discard(key)
+            return None
+        val = 0.0
+    return val
+
+
+def _enc_take(m, key, now):
+    """The ticks of an encoder since the last run (clockwise positive) and
+    its speed in ticks per second (smoothed, falling back to 0 when it
+    stops)."""
+    st = _rt["enc"].setdefault(key, {"t": now, "ema": 0.0, "p": False,
+                                     "n": False})
+    ticks = int(_rt["enc_ticks"].pop(key, 0))      # clicks in the view
+    if not getattr(m, "virtual", False):
+        p = (_read_raw("BUTTON", m.device, m.index) or 0.0) > 0.5
+        n = (_read_raw("BUTTON", m.device2, m.index2) or 0.0) > 0.5
+        ticks += (1 if p and not st["p"] else 0) - (
+            1 if n and not st["n"] else 0)
+        st["p"], st["n"] = p, n
+    if ticks:                                      # (for the icon to turn)
+        _rt["enc_turns"][key] = _rt["enc_turns"].get(key, 0) + ticks
+    dt = max(1e-3, now - st["t"])
+    st["t"] = now
+    if ticks:
+        st["ema"] = 0.5 * st["ema"] + 0.5 * (ticks / max(dt, 0.02))
+    else:
+        st["ema"] *= math.exp(-dt / 0.12)
+        if abs(st["ema"]) < 0.05:
+            st["ema"] = 0.0
+    return ticks, st["ema"]
+
+
+def _angle_step(m, key, now, min_change, cur):
+    """Encoder in Angle mode: the output is the angle the encoder has been
+    turned to, 0 up to 360 (a full turn is back to 0), rounded to the chosen
+    decimal places. Invert turns the other way."""
+    ticks, _speed = _enc_take(m, key, now)
+    ang = _rt["enc_angle"].get(key, 0.0)
+    sign = -1.0 if m.invert else 1.0
+    ang = (ang + sign * ticks * m.enc_deg) % 360.0
+    _rt["enc_angle"][key] = ang
+    shown = round(ang, int(m.enc_decimals))
+    if shown >= 360.0:
+        shown = 0.0                         # rounded up to a full turn
+    _rt["raw"][key] = shown
+    goal = shown * _out_scale(m)
+    if cur is None or abs(goal - cur) > 1e-9:
+        return goal, True
+    return cur, False
+
+
+def _set_pick(m, key):
+    """A Button Set's chosen button (1-based, 0 for none): the one pressed
+    last. Keep Last Pressed holds it; While Held drops it on release."""
+    virt = getattr(m, "virtual", False)
+    down = []
+    for k, b in enumerate(m.bset):
+        if virt:
+            d = _rt["virt_map"].get((key[0], "%s#%d" % (m.name, k + 1)),
+                                    0) > 0
+        else:
+            d = (_read_raw("BUTTON", b.device, b.index) or 0.0) > 0.5
+        down.append(d)
+    st = _rt["set_st"].setdefault(key, {"prev": [], "on": 0})
+    prev = st["prev"]
+    new = [k for k, d in enumerate(down)
+           if d and not (k < len(prev) and prev[k])]
+    st["prev"] = down
+    if new:
+        st["on"] = new[-1] + 1
+    elif m.set_mode == "HELD":
+        on = st["on"]
+        if not (0 < on <= len(down) and down[on - 1]):
+            held = [k for k, d in enumerate(down) if d]
+            st["on"] = held[-1] + 1 if held else 0
+    if st["on"] > len(down):
+        st["on"] = 0
+    _rt["set_on"][key] = st["on"]
+    return st["on"]
+
+
+def _set_step(m, key, now, min_change, cur):
+    """Button Set: the output is the chosen button's value (Output Rest when
+    none is chosen), arriving through the usual smoothing or timed
+    transition."""
+    on = _set_pick(m, key)
+    k = _out_scale(m)
+    vals = [b.value for b in m.bset] + [m.out_rest]
+    goal = (m.bset[on - 1].value if on else m.out_rest) * k
+    span = (max(vals) - min(vals)) * k or 1.0
+    _rt["raw"][key] = float(on)
+    if cur is None:
+        cur = goal
+    if m.transition == "TIMED":
+        target = _timed_target(m, key, cur, goal, span, now)
+    elif m.smoothing > 0.0:
+        target = cur + (goal - cur) * (1.0 - m.smoothing)
+    else:
+        target = goal
+    eps = max(1e-6, abs(span) * min_change)
+    if abs(goal - target) <= eps:
+        target = goal
+    if abs(target - cur) > (1e-9 if target == goal else eps):
+        return target, True
+    return cur, False
+
+
 def _step_input(m, key, now, min_change, cur, carrier):
     """Run one input (a mapping, or one half of a Multi-Source) through its
     pipeline: read, dead zone, invert, curve, range, then the transition.
     `cur` is the input's previous output (None on the very first run).
     Returns None when the input holds its value, else (value, changed)."""
+    if m.source == "BUTTON_SET":
+        return _set_step(m, key, now, min_change, cur)
+    if m.source == "ENCODER" and getattr(m, "hat_mode", "") == "ANGLE":
+        return _angle_step(m, key, now, min_change, cur)
     wave = m.source == "WAVE"
+    ticks = 0                               # an encoder's ticks this run
     step_goal = None                        # set by Increment buttons
     rate = None                             # set by axes in Speed mode
     if wave:
@@ -314,14 +439,34 @@ def _step_input(m, key, now, min_change, cur, carrier):
             return None                     # held: nothing to write
         _rt["raw"][key] = t * 2.0 - 1.0
     else:
-        r = _read(m)
+        over = None
+        if (m.source == "AXIS" and key in _rt["virt_over"]
+                and not getattr(m, "virtual", False)):
+            over = _virt_axis_val(key, True)    # a real axis being dragged
+        if m.source == "ENCODER":
+            ticks, speed = _enc_take(m, key, now)
+            full = max(0.5, float(getattr(m, "enc_full", 12.0)))
+            r = (max(-1.0, min(1.0, speed / full)), True)
+        elif over is not None:
+            r = (over, True)
+        elif getattr(m, "virtual", False):  # driven by clicks in the view
+            pos = 1.0 if _rt["virt_map"].get(key, 0) > 0 else 0.0
+            if m.source == "AXIS":              # dragged in the view
+                r = (_virt_axis_val(key), True)
+            elif m.source in ("HAT_X", "HAT_Y", "BUTTON_PAIR"):   # + and -
+                neg = 1.0 if _rt["virt_neg"].get(key, 0) > 0 else 0.0
+                r = (pos - neg, True)
+            else:
+                r = (pos, False)
+        else:
+            r = _read(m)
         if r is None:
             return None
         v, analog = r
         _rt["raw"][key] = v
 
         if analog:
-            dz = m.deadzone
+            dz = 0.0 if m.source == "ENCODER" else m.deadzone
             a = abs(v)
             v = 0.0 if a <= dz else math.copysign((a - dz) / (1.0 - dz), v)
             trig = _is_trigger(m)           # v is 0 (rest) .. 1 (pulled)
@@ -338,7 +483,15 @@ def _step_input(m, key, now, min_change, cur, carrier):
                 val = _rt["step"].get(key)
                 if val is None:
                     val = _step_start(m)
-                if v != 0.0 and v != last:
+                if m.source == "ENCODER":       # every tick is one step
+                    sgn = -1.0 if m.invert else 1.0
+                    for _k in range(min(abs(ticks), 500)):
+                        val = _hat_step(
+                            val, math.copysign(abs(m.step_amount),
+                                               sgn * ticks), *_bounds(m))
+                    if ticks:
+                        _rt["step"][key] = val
+                elif v != 0.0 and v != last:
                     val = _hat_step(val, math.copysign(abs(m.step_amount), v),
                                     *_bounds(m))
                     _rt["step"][key] = val
@@ -454,6 +607,8 @@ def _step_input(m, key, now, min_change, cur, carrier):
 def _process(m, key, min_change, carrier):
     if m.source == "MULTI":
         return _process_multi(m, key, min_change, carrier)
+    if m.source == "TRANSFORM":
+        return _process_transform(m, key, min_change, carrier)
     cur = _rt["out"].get(key)
     if cur is None:
         try:
@@ -470,6 +625,49 @@ def _process(m, key, min_change, carrier):
 
 def _sub_key(key, tag):
     return (key[0], "%s#%s" % (key[1], tag))
+
+
+_TR_TAGS = ("SX", "SY", "PX", "PY", "HX", "HY", "R")
+
+
+def _tr_chan(m, tag):
+    return getattr(m, "t_" + tag.lower())
+
+
+def _process_transform(m, key, min_change, carrier):
+    """7-Axis Transform: each channel is an input of its own. Its output is
+    written to the carrier as "<name>#<channel>" (SX SY PX PY HX HY R)."""
+    now = time.perf_counter()
+    changed = False
+    for tag in _TR_TAGS:
+        ch = _tr_chan(m, tag)
+        skey = _sub_key(key, tag)
+        cur = _rt["out"].get(skey)
+        res = _step_input(ch, skey, now, min_change, cur, carrier)
+        if res is None:
+            continue
+        if cur is None or res[1]:
+            _rt["out"][skey] = res[0]
+            carrier["%s#%s" % (m.name, tag)] = res[0]
+            changed = True
+    return changed
+
+
+def _tr_values(scope, m):
+    """The channel outputs of a 7-Axis Transform in plain units:
+    (sx, sy, px, py, hx, hy, r), the last two in degrees. A channel that has
+    produced nothing yet is at the middle of its range."""
+    out = []
+    for tag in _TR_TAGS:
+        ch = _tr_chan(m, tag)
+        k = _out_scale(ch) or 1.0
+        v = _rt["out"].get((scope, "%s#%s" % (m.name, tag)))
+        if v is None:
+            v = (ch.out_min + ch.out_max) * 0.5
+        else:
+            v = v / k
+        out.append(v)
+    return tuple(out)
 
 
 def _process_multi(m, key, min_change, carrier):
@@ -517,6 +715,35 @@ def _return_origin(sc, m, carrier, side=""):
     `side` ("A" or "B") limits a Multi-Source to one half.
     Returns how many inputs were reset."""
     key = (sc.name, m.name)
+    if m.source == "TRANSFORM":
+        done = 0
+        for tag in _TR_TAGS:
+            if side and side != tag:
+                continue
+            ch = _tr_chan(m, tag)
+            skey = _sub_key(key, tag)
+            if getattr(ch, "virtual", False):
+                _rt["virt_axis"][skey] = 0.0
+                _rt["virt_axis_exp"].pop(skey, None)
+                done += 1
+                continue
+            mode = _mode_of(ch)
+            if _is_angle(ch):
+                _rt["enc_angle"][skey] = 0.0
+                val = 0.0
+            elif mode == "STEP":
+                _rt["step"][skey] = _step_start(ch)
+                val = _step_start(ch) * _out_scale(ch)
+            elif mode == "RATE":
+                val = _origin_of(ch)
+                _rt["rate"][skey] = val
+                _rt["tap"].pop(skey, None)
+            else:
+                continue
+            _rt["out"][skey] = val
+            carrier["%s#%s" % (m.name, tag)] = val
+            done += 1
+        return done
     if m.source == "MULTI":
         inputs = [(_sub_key(key, "A"), m.sub_a), (_sub_key(key, "B"), m.sub_b)]
         if side in ("A", "B"):
@@ -526,7 +753,10 @@ def _return_origin(sc, m, carrier, side=""):
     done = 0
     for skey, inp in inputs:
         mode = _mode_of(inp)
-        if mode == "STEP":
+        if _is_angle(inp):
+            _rt["enc_angle"][skey] = 0.0
+            val = 0.0
+        elif mode == "STEP":
             start = _step_start(inp)
             _rt["step"][skey] = start
             val = start * _out_scale(inp)

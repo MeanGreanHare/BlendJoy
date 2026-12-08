@@ -219,6 +219,16 @@ _LEARN_BUTTON_GRACE = 0.3     # seconds a button waits for a trigger's axis
 def _learn(m, key, second=False):
     """Detect which input the user is moving/pressing and assign it. With
     `second`, assign the Advanced Input's second input instead."""
+    if m.source == "BUTTON_SET":
+        # One button of the set at a time (m.set_learn, from 1).
+        found = _detect_button(key)
+        if found is not None:
+            k = m.set_learn - 1
+            if 0 <= k < len(m.bset):
+                m.bset[k].device, m.bset[k].index = found
+            m.set_learn = 0
+            m.learning = False
+        return
     if m.source == "WAVE" and not second:
         # A wave generator only needs its start/stop button.
         found = _detect_button(key)
@@ -226,7 +236,7 @@ def _learn(m, key, second=False):
             m.device, m.index = found       # (device, button), 1-based
             m.learning = False
         return
-    if m.source == "BUTTON_PAIR":
+    if m.source in ("BUTTON_PAIR", "ENCODER"):
         # A button pair only takes buttons. Learn asks for the positive one
         # and then the negative one; the button beside the negative field
         # (second) and the one beside the positive field (pair_one) each
@@ -333,12 +343,25 @@ def _learn(m, key, second=False):
         _rt["learn_pend"].pop(key, None)
 
 
+def _virt_down(device, index):
+    """True while a click in the controller view holds button `index`
+    (numbered from 1) of `device` down."""
+    return _rt["virt_btn"].get((device, index), 0) > 0
+
+
 def _read_raw(source, device, index):
     """One input's raw value (axes and hats -1..1, buttons 0 or 1), or None
     if the device or input is unavailable."""
+    if source == "BUTTON" and index >= 1 and _virt_down(device, index):
+        return 1.0                    # clicked in the controller view
     j = _rt["joys"].get(device)
+    hk = (source, device, index)
+    clicked = 0.0
+    if source in ("HAT_X", "HAT_Y") and index >= 1:
+        clicked = (1.0 if _rt["virt_hat_p"].get(hk, 0) > 0 else 0.0) - (
+            1.0 if _rt["virt_hat_n"].get(hk, 0) > 0 else 0.0)
     if j is None or index < 1:
-        return None
+        return clicked if clicked else None   # (clicks work with no device)
     index -= 1                        # inputs are numbered from 1
     try:
         if source == "AXIS":
@@ -346,9 +369,10 @@ def _read_raw(source, device, index):
         if source == "BUTTON":
             return float(j.get_button(index))
         h = j.get_hat(index)
-        return float(h[0] if source == "HAT_X" else h[1])
+        real = float(h[0] if source == "HAT_X" else h[1])
+        return max(-1.0, min(1.0, real + clicked)) if clicked else real
     except Exception:  # noqa: BLE001
-        return None
+        return clicked if clicked else None
 
 
 def _combine(op, a, b, clamp=True):
@@ -369,7 +393,7 @@ def _combine(op, a, b, clamp=True):
 
 def _read(m):
     """Return (value, is_analog) for a mapping or None if unavailable."""
-    if m.source == "BUTTON_PAIR":
+    if m.source in ("BUTTON_PAIR", "ENCODER"):
         p = _read_raw("BUTTON", m.device, m.index)
         n = _read_raw("BUTTON", m.device2, m.index2)
         if p is None and n is None:

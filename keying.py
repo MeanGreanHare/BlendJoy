@@ -9,11 +9,13 @@ import bpy
 
 from .common import (_carrier, _config_muted, _iter_ids, _mute_for, _redraw_ui, _rt,
                      _toggle_bank_mute, _zero)
-from .devices import _detect_input
+from .devices import _detect_input, _virt_down
 
 
 def _action_down(a):
     j = _rt["joys"].get(a.device)
+    if a.input == "BUTTON" and _virt_down(a.device, a.index):
+        return True
     if j is None:
         return None
     try:
@@ -217,7 +219,7 @@ def _apply_mutes(sc):
             for t in var.targets:
                 if t.id is not None and t.id == carrier:
                     name = _path_name(getattr(t, "data_path", ""))
-        m = by_name.get(name)
+        m = by_name.get(name) or by_name.get((name or "").split("#")[0])
         want = cm or (s.drivers_muted if m is None else _mute_for(s, m))
         if fc.mute != want:
             fc.mute = want

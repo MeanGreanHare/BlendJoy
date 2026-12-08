@@ -11,7 +11,8 @@ from .common import (_all_owners, _carrier, _config_muted, _dev, _mirror_texts, 
 from . import linuxinput, midiinput
 from .devices import _init, _learn, _rescan, _shutdown, _sync_slots
 from .icons import _icons_poll
-from .processing import _process, _sub_key, _wave_state
+from .processing import (_process, _sub_key, _tr_chan, _TR_TAGS,
+                         _wave_state)
 from .banks import _ensure_banks, _learn_switch, _process_switches
 from .keying import _learn_action, _process_actions, _record_tick
 from .migrations import (_migrate_index_base, _migrate_legacy_drivers,
@@ -150,6 +151,19 @@ def _tick_impl():
                 if m.source == "WAVE":
                     # The press that taught us must not also fire the gate.
                     _wave_state(key, time.perf_counter())["btn"] = True
+            if m.source == "TRANSFORM":
+                waiting = False
+                for tag in _TR_TAGS:
+                    ch = _tr_chan(m, tag)
+                    if not (ch.learning or ch.learning2):
+                        continue
+                    skey = _sub_key(key, tag)
+                    learning_keys.add(skey)
+                    _learn(ch, skey, second=ch.learning2)
+                    if ch.learning or ch.learning2:
+                        waiting = True
+                if waiting:
+                    continue
             if m.source == "MULTI":
                 waiting = False
                 for tag, sub in (("A", m.sub_a), ("B", m.sub_b)):
@@ -189,6 +203,11 @@ def _tick_impl():
                     continue
                 try:
                     mt[m.name] = carrier[m.name]
+                    if m.source == "TRANSFORM":
+                        for tag in _TR_TAGS:
+                            cn = "%s#%s" % (m.name, tag)
+                            if cn in carrier:
+                                mt[cn] = carrier[cn]
                     if mt not in dirty_carriers:
                         dirty_carriers.append(mt)
                     dirty = True
