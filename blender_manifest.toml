@@ -4,7 +4,7 @@ id = "blendjoy"
 version = "0.18.0"
 name = "BlendJoy"
 tagline = "Map controllers and MIDI devices to drivers, with a visual controller view"
-maintainer = "Your Name <you@example.com>"
+maintainer = "Critter Smoothie"
 type = "add-on"
 
 blender_version_min = "5.0.0"
