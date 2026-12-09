@@ -35,7 +35,7 @@ import sys
 # again, so reload them (lowest layer first) to pick up code changes.
 _SUBMODULES = ("common", "icons", "visimages", "linuxinput", "midiinput", "drivers", "profiles", "nicknames", "devices",
                "processing",
-               "banks", "keying", "migrations", "props", "visual", "tick",
+               "banks", "bankio", "keying", "migrations", "props", "visual", "tick",
                "operators", "ui")
 for _name in _SUBMODULES:
     _mod = sys.modules.get("%s.%s" % (__name__, _name))
@@ -50,7 +50,9 @@ from .common import _rt
 from .devices import _shutdown
 from .icons import register_icons, unregister_icons
 from .props import (
+    JOYDRIVER_JumpFrame,
     JOYDRIVER_Action,
+    JOYDRIVER_ViewMap,
     JOYDRIVER_ConfigItem,
     JOYDRIVER_LinkedState,
     JOYDRIVER_Bank,
@@ -66,13 +68,28 @@ from .props import (
     JOYDRIVER_VElem,
     JOYDRIVER_VLayer,
     JOYDRIVER_VPoint,
+    JOYDRIVER_VSeg,
     JOYDRIVER_VTab,
 )
 from .tick import _draw_handles, _tick, _vp_draw_cb
 from .operators import (
     JOYDRIVER_OT_action_add,
     JOYDRIVER_OT_action_learn,
+    JOYDRIVER_OT_viewmap_add,
+    JOYDRIVER_OT_viewmap_remove,
+    JOYDRIVER_OT_viewmap_duplicate,
+    JOYDRIVER_OT_viewmap_move,
+    JOYDRIVER_OT_viewmap_learn,
+    JOYDRIVER_OT_viewmap_banks,
+    JOYDRIVER_OT_viewmap_bank_toggle,
     JOYDRIVER_OT_action_select,
+    JOYDRIVER_OT_action_duplicate,
+    JOYDRIVER_OT_action_move,
+    JOYDRIVER_OT_action_banks,
+    JOYDRIVER_OT_python_allow,
+    JOYDRIVER_OT_action_bank_toggle,
+    JOYDRIVER_OT_jump_add,
+    JOYDRIVER_OT_jump_remove,
     JOYDRIVER_OT_set_learn,
     JOYDRIVER_OT_action_remove,
     JOYDRIVER_OT_bank_mute,
@@ -95,6 +112,9 @@ from .operators import (
     JOYDRIVER_OT_mapping_add,
     JOYDRIVER_OT_mapping_duplicate,
     JOYDRIVER_OT_bank_duplicate,
+    JOYDRIVER_OT_bank_export,
+    JOYDRIVER_OT_bank_browse,
+    JOYDRIVER_OT_bank_import,
     JOYDRIVER_OT_mapping_move,
     JOYDRIVER_OT_mapping_remove,
     JOYDRIVER_OT_profile_delete,
@@ -114,10 +134,17 @@ from .operators import (
 )
 from .ui import (
     JOYDRIVER_PT_actions,
+    JOYDRIVER_PT_drivers,
+    JOYDRIVER_PT_viewmaps,
+    JOYDRIVER_UL_viewmaps,
+    JOYDRIVER_UL_viewmap_banks,
     JOYDRIVER_PT_main,
     JOYDRIVER_PT_monitor,
     JOYDRIVER_PT_profiles,
     JOYDRIVER_UL_banks,
+    JOYDRIVER_UL_actions,
+    JOYDRIVER_UL_action_banks,
+    JOYDRIVER_UL_jump_frames,
     JOYDRIVER_UL_configs,
     JOYDRIVER_UL_mappings,
 )
@@ -138,11 +165,14 @@ _classes = (
     JOYDRIVER_VLayer,
     JOYDRIVER_VCell,
     JOYDRIVER_VPoint,
+    JOYDRIVER_VSeg,
     JOYDRIVER_VElem,
     JOYDRIVER_VTab,
     JOYDRIVER_ConfigItem,
     JOYDRIVER_LinkedState,
+    JOYDRIVER_JumpFrame,
     JOYDRIVER_Action,
+    JOYDRIVER_ViewMap,
     JOYDRIVER_Nick,
     JOYDRIVER_DeviceSlot,
     JOYDRIVER_Settings,
@@ -154,6 +184,9 @@ _classes = (
     JOYDRIVER_OT_mapping_add,
     JOYDRIVER_OT_mapping_duplicate,
     JOYDRIVER_OT_bank_duplicate,
+    JOYDRIVER_OT_bank_export,
+    JOYDRIVER_OT_bank_browse,
+    JOYDRIVER_OT_bank_import,
     JOYDRIVER_OT_mapping_remove,
     JOYDRIVER_OT_mapping_move,
     JOYDRIVER_OT_learn,
@@ -178,7 +211,21 @@ _classes = (
     JOYDRIVER_OT_action_add,
     JOYDRIVER_OT_action_remove,
     JOYDRIVER_OT_action_learn,
+    JOYDRIVER_OT_viewmap_add,
+    JOYDRIVER_OT_viewmap_remove,
+    JOYDRIVER_OT_viewmap_duplicate,
+    JOYDRIVER_OT_viewmap_move,
+    JOYDRIVER_OT_viewmap_learn,
+    JOYDRIVER_OT_viewmap_banks,
+    JOYDRIVER_OT_viewmap_bank_toggle,
     JOYDRIVER_OT_action_select,
+    JOYDRIVER_OT_action_duplicate,
+    JOYDRIVER_OT_action_move,
+    JOYDRIVER_OT_action_banks,
+    JOYDRIVER_OT_python_allow,
+    JOYDRIVER_OT_action_bank_toggle,
+    JOYDRIVER_OT_jump_add,
+    JOYDRIVER_OT_jump_remove,
     JOYDRIVER_OT_set_learn,
     JOYDRIVER_OT_config_copy,
     JOYDRIVER_OT_config_adopt,
@@ -187,10 +234,17 @@ _classes = (
     JOYDRIVER_OT_key_driven,
     JOYDRIVER_OT_record_toggle,
     JOYDRIVER_UL_banks,
+    JOYDRIVER_UL_actions,
+    JOYDRIVER_UL_viewmaps,
+    JOYDRIVER_UL_viewmap_banks,
+    JOYDRIVER_UL_action_banks,
+    JOYDRIVER_UL_jump_frames,
     JOYDRIVER_UL_configs,
     JOYDRIVER_UL_mappings,
     JOYDRIVER_PT_main,
+    JOYDRIVER_PT_drivers,
     JOYDRIVER_PT_actions,
+    JOYDRIVER_PT_viewmaps,
     JOYDRIVER_PT_profiles,
     JOYDRIVER_PT_monitor,
 ) + _visual_classes
@@ -199,6 +253,10 @@ _classes = (
 @bpy.app.handlers.persistent
 def _on_load(*_args):
     _rt["migrated"] = False
+    _rt["py_ok"] = False        # a file's Python commands are off until allowed
+    _rt["vm"] = {}
+    _rt["vm_abs"] = {}
+    _rt["vm_t"] = {}
     _rt["need_scan"] = True
     _rt["out"] = {}
     _rt["toggle"] = {}
@@ -219,6 +277,7 @@ def _on_load(*_args):
     _rt["sw_prev"] = {}
     _rt["pickup"] = {}
     _rt["wave"] = {}
+    _rt["anim"] = {}
     _rt["ramp"] = {}
 
 

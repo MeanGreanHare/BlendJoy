@@ -16,7 +16,8 @@ from bpy.props import (
 from bpy.types import Operator
 
 from . import midiinput
-from .common import (_carrier, _cfg, _coll_by_key, _copy_mapping_driver, _drive_allowed, _scope_key, _src_for_collection, _src_of, _clear_learning, _driver_path, _rt,
+from .bankmask import all_on, inverted, none_on, toggled
+from .common import (_linked_state, _carrier, _cfg, _coll_by_key, _copy_mapping_driver, _drive_allowed, _scope_key, _src_for_collection, _src_of, _clear_learning, _driver_path, _rt,
                      _redraw_ui, _shown_bank, _src, _sync_config_list,
                      _toggle_bank_mute)
 from .devices import (
@@ -436,7 +437,7 @@ def _unlinked(cls):
 @_unlinked
 class JOYDRIVER_OT_mapping_add(Operator):
     bl_idname = "joydriver.mapping_add"
-    bl_label = "Add Mapping"
+    bl_label = "Add Driver Mapping"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -447,7 +448,7 @@ class JOYDRIVER_OT_mapping_add(Operator):
 @_unlinked
 class JOYDRIVER_OT_mapping_duplicate(Operator):
     bl_idname = "joydriver.mapping_duplicate"
-    bl_label = "Duplicate Mapping"
+    bl_label = "Duplicate Driver Mapping"
     bl_description = ("Copy the selected mapping, with all its settings. The "
                       "copy drives nothing until you point it at a property")
     bl_options = {"REGISTER", "UNDO"}
@@ -481,10 +482,134 @@ class JOYDRIVER_OT_bank_duplicate(Operator):
         return {"FINISHED"}
 
 
+def _picked_bank(s):
+    try:
+        return int(s.bank_export_pick)
+    except ValueError:
+        return -1
+
+
+@_unlinked
+class JOYDRIVER_OT_bank_export(Operator):
+    bl_idname = "joydriver.bank_export"
+    bl_label = "Export Bank"
+    bl_description = ("Save the chosen bank to a file in the banks folder: "
+                      "its driver, command and viewport mappings, virtual "
+                      "controllers and view tabs. Things that work in every "
+                      "bank are not part of it")
+
+    @classmethod
+    def poll(cls, context):
+        return _picked_bank(_cfg(context.scene)) >= 0
+
+    def execute(self, context):
+        from . import bankio
+        s = _cfg(context.scene)
+        b = _picked_bank(s)
+        if b < 0:
+            return {"CANCELLED"}
+        zero = s.bank_export_zero and b != 0
+        n = bankio.count_bank(s, b, zero)
+        if n == 0:
+            self.report({"WARNING"}, "Bank %d holds nothing to export" % b)
+            return {"CANCELLED"}
+        label = s.bank_export_name.strip()
+        data = bankio.build_bank(s, b, label, zero)
+        try:
+            path, missing = bankio.write_bank(data, data["label"])
+        except OSError as e:
+            self.report({"ERROR"}, "Could not save: %s" % e)
+            return {"CANCELLED"}
+        msg = "Exported bank %d (%d item(s)) to %s" % (b, n, path)
+        if missing:
+            msg += "; %d picture(s) not found" % missing
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_bank_browse(Operator):
+    bl_idname = "joydriver.bank_browse"
+    bl_label = "Choose Bank File"
+    bl_description = "Pick a bank file to import"
+
+    filepath: StringProperty(subtype="FILE_PATH")
+    filter_glob: StringProperty(default="*.json", options={"HIDDEN"})
+
+    def invoke(self, context, event):
+        from . import bankio
+        cur = _cfg(context.scene).bank_import_file
+        self.filepath = (bpy.path.abspath(cur) if cur
+                         else bankio.banks_folder() + os.sep)
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        _cfg(context.scene).bank_import_file = self.filepath
+        return {"FINISHED"}
+
+
+@_unlinked
+class JOYDRIVER_OT_bank_import(Operator):
+    bl_idname = "joydriver.bank_import"
+    bl_label = "Import Bank"
+    bl_description = ("Put the bank in the chosen file into the chosen bank "
+                      "slot. Mappings get a new name when theirs is taken")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return bool(_cfg(context.scene).bank_import_file.strip())
+
+    def invoke(self, context, event):
+        s = _cfg(context.scene)
+        slot = s.bank_import_slot
+        if slot != "NEW" and s.bank_import_replace:
+            return context.window_manager.invoke_confirm(
+                self, event, title="Replace bank %s?" % slot,
+                message="Everything the slot holds is removed first.",
+                confirm_text="Replace")
+        return self.execute(context)
+
+    def execute(self, context):
+        from . import bankio
+        s = _cfg(context.scene)
+        path = bpy.path.abspath(s.bank_import_file.strip())
+        try:
+            data = bankio.read_bank(path)
+        except (OSError, ValueError) as e:
+            self.report({"ERROR"}, "Could not read the bank: %s" % e)
+            return {"CANCELLED"}
+        if s.bank_import_slot == "NEW":
+            if s.bank_count >= 128:
+                self.report({"WARNING"}, "All 128 banks are in use")
+                return {"CANCELLED"}
+            slot, replace = s.bank_count + 1, False
+        else:
+            try:
+                slot = int(s.bank_import_slot)
+            except ValueError:
+                return {"CANCELLED"}
+            replace = s.bank_import_replace
+        try:
+            c = bankio.import_bank(s, data, slot, os.path.dirname(path),
+                                   replace)
+        except Exception as e:  # noqa: BLE001
+            self.report({"ERROR"}, "Import failed: %s" % e)
+            return {"CANCELLED"}
+        msg = ("Bank %d: %d mapping(s), %d command(s), %d viewport "
+               "mapping(s), %d tab(s)" % (slot, c["mappings"], c["actions"],
+                                          c["viewmaps"], c["tabs"]))
+        if c["skipped"]:
+            msg += "; %d left out (Python commands, or no tab to put them on)" \
+                % c["skipped"]
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
 @_unlinked
 class JOYDRIVER_OT_mapping_remove(Operator):
     bl_idname = "joydriver.mapping_remove"
-    bl_label = "Remove Mapping"
+    bl_label = "Remove Driver Mapping"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -501,7 +626,7 @@ class JOYDRIVER_OT_mapping_remove(Operator):
 @_unlinked
 class JOYDRIVER_OT_mapping_move(Operator):
     bl_idname = "joydriver.mapping_move"
-    bl_label = "Move Mapping"
+    bl_label = "Move Driver Mapping"
     bl_options = {"REGISTER", "UNDO"}
 
     direction: EnumProperty(
@@ -591,6 +716,10 @@ class JOYDRIVER_OT_learn(Operator):
         else:
             _rt["pair_one"].discard(pkey)
         was = target.learning
+        if not was and target.source == "ANIM" and \
+                target.anim_gate == "ALWAYS":
+            target.anim_gate = "HOLD"
+            self.report({"INFO"}, "Run set to While Button Held")
         if not was and target.source == "WAVE" and \
                 target.wave_gate == "ALWAYS":
             # A wave needs a button to learn: make it a button-gated wave.
@@ -1053,10 +1182,29 @@ class JOYDRIVER_OT_bank_switch_learn(Operator):
         return {"FINISHED"}
 
 
+def _act_data(scene):
+    """Where the selected row of the actions list is kept: the settings, or
+    the scene's record for a linked collection."""
+    src = _src(scene)
+    if src.linked:
+        return _linked_state(scene, src.coll) or src.raw
+    return src.raw
+
+
+def _action_state_reset(name):
+    """Forget what the actions remember by position (held buttons, scrub
+    baselines, recording) after the list changed."""
+    for table in (_rt["act_last"], _rt["act_next"], _rt["act_press"],
+                  _rt["scrub"]):
+        for k in [k for k in table if k[0] == name]:
+            del table[k]
+    _rec_stop()
+
+
 class JOYDRIVER_OT_action_add(Operator):
     bl_idname = "joydriver.action_add"
-    bl_label = "Add Action"
-    bl_description = "Add an action, then press the button or hat to use"
+    bl_label = "Add Command"
+    bl_description = "Add a command, then press the button or hat to use"
     bl_options = {"REGISTER", "UNDO"}
 
     kind: EnumProperty(items=_ACTION_KINDS, options={"HIDDEN", "SKIP_SAVE"})
@@ -1065,20 +1213,20 @@ class JOYDRIVER_OT_action_add(Operator):
     def execute(self, context):
         s = _cfg(context.scene)
         a = s.actions.add()
-        _rt["act_sel"][_src(context.scene).name] = len(s.actions) - 1
+        _act_data(context.scene).active_action = len(s.actions) - 1
         a.kind = self.kind
         a.frames = self.frames
         a.rec_enabled = self.kind == "KEY"
         for other in s.actions:
-            other.learning = False
-        a.learning = True
+            other.learning = other.learning2 = False
+        a.learning = self.kind != "SCRUB"      # a scrub reads a mapping
         context.scene.joydriver.enabled = True
         return {"FINISHED"}
 
 
 class JOYDRIVER_OT_action_remove(Operator):
     bl_idname = "joydriver.action_remove"
-    bl_label = "Remove Action"
+    bl_label = "Remove Command"
     bl_options = {"REGISTER", "UNDO"}
 
     index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
@@ -1087,30 +1235,140 @@ class JOYDRIVER_OT_action_remove(Operator):
         sc = _src(context.scene)
         if 0 <= self.index < len(sc.joydriver.actions):
             sc.joydriver.actions.remove(self.index)
-        for table in (_rt["act_last"], _rt["act_next"], _rt["act_press"]):
-            for k in [k for k in table if k[0] == sc.name]:
-                del table[k]
-        _rec_stop()
+        ad = _act_data(context.scene)
+        ad.active_action = max(0, min(ad.active_action,
+                                      len(sc.joydriver.actions) - 1))
+        _action_state_reset(sc.name)
         return {"FINISHED"}
 
 
-class JOYDRIVER_OT_action_select(Operator):
-    bl_idname = "joydriver.action_select"
-    bl_label = "Open Action"
-    bl_description = "Show this action's settings"
+def _copy_action(src, dst):
+    """Copy every setting of action `src` onto `dst`."""
+    for prop in src.bl_rna.properties:
+        pid = prop.identifier
+        if pid == "rna_type" or prop.is_readonly and pid != "jump_frames":
+            continue
+        if pid == "jump_frames":
+            dst.jump_frames.clear()
+            for e in src.jump_frames:
+                n = dst.jump_frames.add()
+                n.name, n.frame = e.name, e.frame
+        elif pid in ("learning", "learning2"):
+            continue
+        else:
+            setattr(dst, pid, getattr(src, pid))
 
-    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+class JOYDRIVER_OT_action_duplicate(Operator):
+    bl_idname = "joydriver.action_duplicate"
+    bl_label = "Duplicate Command"
+    bl_description = "Copy the selected command (it still needs its own input)"
+    bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        _rt["act_sel"][_src(context.scene).name] = self.index
+        s = _cfg(context.scene)
+        ad = _act_data(context.scene)
+        if not 0 <= ad.active_action < len(s.actions):
+            return {"CANCELLED"}
+        a = s.actions.add()
+        _copy_action(s.actions[ad.active_action], a)
+        a.learning = False
+        ad.active_action = len(s.actions) - 1
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_action_move(Operator):
+    bl_idname = "joydriver.action_move"
+    bl_label = "Move Command"
+    bl_options = {"REGISTER", "UNDO"}
+
+    direction: EnumProperty(
+        items=[("TOP", "Top", ""), ("UP", "Up", ""), ("DOWN", "Down", ""),
+               ("BOTTOM", "Bottom", "")],
+        options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        return "Move the selected command %s" % properties.direction.lower()
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        ad = _act_data(context.scene)
+        i, n = ad.active_action, len(s.actions)
+        if not 0 <= i < n:
+            return {"CANCELLED"}
+        j = {"TOP": 0, "UP": max(0, i - 1), "DOWN": min(n - 1, i + 1),
+             "BOTTOM": n - 1}[self.direction]
+        if j != i:
+            s.actions.move(i, j)
+            ad.active_action = j
+            _action_state_reset(_src(context.scene).name)
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_action_banks(Operator):
+    bl_idname = "joydriver.action_banks"
+    bl_label = "Banks of Command"
+    bl_description = "Switch the command on or off in every bank at once"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+    mode: EnumProperty(
+        items=[("ALL", "All", "Active in every bank"),
+               ("NONE", "None", "Active in no bank"),
+               ("INVERT", "Invert", "Swap the banks it is active in")],
+        options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        if not 0 <= self.index < len(s.actions):
+            return {"CANCELLED"}
+        a = s.actions[self.index]
+        a.banks_off = (all_on() if self.mode == "ALL"
+                       else none_on() if self.mode == "NONE"
+                       else inverted(a.banks_off))
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_action_bank_toggle(Operator):
+    bl_idname = "joydriver.action_bank_toggle"
+    bl_label = "Bank of Command"
+    bl_description = "Switch the command on or off in this bank"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+    bank: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        if not 0 <= self.index < len(s.actions):
+            return {"CANCELLED"}
+        a = s.actions[self.index]
+        a.banks_off = toggled(a.banks_off, self.bank)
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_python_allow(Operator):
+    bl_idname = "joydriver.python_allow"
+    bl_label = "Allow Python Commands"
+    bl_description = ("Let Python command mappings run in this Blender "
+                      "session. They run code stored in the file: allow it "
+                      "only for files you trust. It is never saved, and is "
+                      "off again whenever a file is opened")
+
+    allow: BoolProperty(default=True, options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        _rt["py_ok"] = self.allow
         _redraw_ui()
         return {"FINISHED"}
 
 
-class JOYDRIVER_OT_action_learn(Operator):
-    bl_idname = "joydriver.action_learn"
-    bl_label = "Learn Input"
-    bl_description = "Press a joystick button or hat direction to assign it"
+class JOYDRIVER_OT_jump_add(Operator):
+    bl_idname = "joydriver.jump_add"
+    bl_label = "Add Current Frame"
+    bl_description = "Add the current frame (timecode) to this list"
+    bl_options = {"REGISTER", "UNDO"}
 
     index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
 
@@ -1119,12 +1377,67 @@ class JOYDRIVER_OT_action_learn(Operator):
         if not 0 <= self.index < len(s.actions):
             return {"CANCELLED"}
         a = s.actions[self.index]
-        was = a.learning
+        e = a.jump_frames.add()
+        e.frame = context.scene.frame_current
+        a.jump_row = len(a.jump_frames) - 1
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_jump_remove(Operator):
+    bl_idname = "joydriver.jump_remove"
+    bl_label = "Remove Frame"
+    bl_description = "Remove the selected frame from this list"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        if not 0 <= self.index < len(s.actions):
+            return {"CANCELLED"}
+        a = s.actions[self.index]
+        if 0 <= a.jump_row < len(a.jump_frames):
+            a.jump_frames.remove(a.jump_row)
+            a.jump_row = max(0, min(a.jump_row, len(a.jump_frames) - 1))
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_action_select(Operator):
+    bl_idname = "joydriver.action_select"
+    bl_label = "Open Command"
+    bl_description = "Show this command's settings"
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        _act_data(context.scene).active_action = self.index
+        _redraw_ui()
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_action_learn(Operator):
+    bl_idname = "joydriver.action_learn"
+    bl_label = "Learn Input"
+    bl_description = ("Press a joystick button or hat direction to assign it "
+                      "(a Button Pair asks for the second button next)")
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+    second: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        if not 0 <= self.index < len(s.actions):
+            return {"CANCELLED"}
+        a = s.actions[self.index]
+        was = a.learning2 if self.second else a.learning
         for other in s.actions:
-            other.learning = False
+            other.learning = other.learning2 = False
         _clear_learning(s)
-        a.learning = not was
-        if a.learning:
+        if self.second:
+            a.learning2 = not was
+        else:
+            a.learning = not was
+        if a.learning or a.learning2:
             context.scene.joydriver.enabled = True
         return {"FINISHED"}
 
@@ -1295,3 +1608,184 @@ def _context_menu(self, context):
                              text="Drive with Joystick: %s" % active.name,
                              icon="DRIVER")
         op.use_new = False
+
+
+# --- Viewport Mappings -----------------------------------------------------
+
+def _vm_data(scene):
+    return _act_data(scene)
+
+
+def _vm_reset():
+    _rt["vm"].clear()
+    _rt["vm_abs"].clear()
+
+
+class JOYDRIVER_OT_viewmap_add(Operator):
+    bl_idname = "joydriver.viewmap_add"
+    bl_label = "Add Viewport Mapping"
+    bl_description = "Add a viewport mapping, then move the input to use"
+    bl_options = {"REGISTER", "UNDO"}
+
+    transform: EnumProperty(
+        items=[("ORBIT", "Orbit", ""), ("PAN", "Pan", ""),
+               ("ZOOM", "Zoom", ""), ("OBJECT", "Object", "")],
+        options={"HIDDEN", "SKIP_SAVE"})
+    axis: EnumProperty(
+        items=[("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", "")],
+        default="Z", options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        from .viewmaps import defaults_for
+        s = _cfg(context.scene)
+        v = s.viewmaps.add()
+        _vm_data(context.scene).active_viewmap = len(s.viewmaps) - 1
+        v.transform, v.axis = self.transform or "ORBIT", self.axis
+        defaults_for(v)
+        if v.transform == "OBJECT":
+            v.obj_chan[0] = True            # Location X, to start with
+        for other in s.viewmaps:
+            other.learning = other.learning2 = other.hold_learning = False
+        v.learning = True
+        context.scene.joydriver.enabled = True
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_viewmap_remove(Operator):
+    bl_idname = "joydriver.viewmap_remove"
+    bl_label = "Remove Viewport Mapping"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        if 0 <= self.index < len(s.viewmaps):
+            s.viewmaps.remove(self.index)
+        ad = _vm_data(context.scene)
+        ad.active_viewmap = max(0, min(ad.active_viewmap,
+                                       len(s.viewmaps) - 1))
+        _vm_reset()
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_viewmap_duplicate(Operator):
+    bl_idname = "joydriver.viewmap_duplicate"
+    bl_label = "Duplicate Viewport Mapping"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        ad = _vm_data(context.scene)
+        i = ad.active_viewmap
+        if not 0 <= i < len(s.viewmaps):
+            return {"CANCELLED"}
+        src = s.viewmaps[i]
+        dst = s.viewmaps.add()
+        for prop in src.bl_rna.properties:
+            pid = prop.identifier
+            if pid != "rna_type" and not prop.is_readonly:
+                setattr(dst, pid, getattr(src, pid))
+        dst.learning = dst.learning2 = False
+        s.viewmaps.move(len(s.viewmaps) - 1, i + 1)
+        ad.active_viewmap = i + 1
+        _vm_reset()
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_viewmap_move(Operator):
+    bl_idname = "joydriver.viewmap_move"
+    bl_label = "Move Viewport Mapping"
+    bl_options = {"REGISTER", "UNDO"}
+
+    direction: EnumProperty(
+        items=[("TOP", "Top", ""), ("UP", "Up", ""), ("DOWN", "Down", ""),
+               ("BOTTOM", "Bottom", "")],
+        options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        ad = _vm_data(context.scene)
+        i, n = ad.active_viewmap, len(s.viewmaps)
+        if not 0 <= i < n:
+            return {"CANCELLED"}
+        j = {"TOP": 0, "UP": max(0, i - 1), "DOWN": min(n - 1, i + 1),
+             "BOTTOM": n - 1}[self.direction]
+        if j != i:
+            s.viewmaps.move(i, j)
+            ad.active_viewmap = j
+            _vm_reset()
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_viewmap_learn(Operator):
+    bl_idname = "joydriver.viewmap_learn"
+    bl_label = "Learn Input"
+    bl_description = ("Move an axis or hat, or press a button, to assign it "
+                      "(a button asks for the second one next)")
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+    side: EnumProperty(
+        items=[("1", "First", ""), ("2", "Second", ""), ("HOLD", "Hold", "")],
+        default="1", options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        if not 0 <= self.index < len(s.viewmaps):
+            return {"CANCELLED"}
+        v = s.viewmaps[self.index]
+        was = (v.hold_learning if self.side == "HOLD" else v.learning
+               if self.side == "1" else v.learning2)
+        _clear_learning(s)
+        for o in s.viewmaps:
+            o.learning = o.learning2 = o.hold_learning = False
+        if self.side == "HOLD":
+            v.hold_learning = not was
+        elif self.side == "1":
+            v.learning = not was
+        else:
+            v.learning2 = not was
+        if v.learning or v.learning2 or v.hold_learning:
+            context.scene.joydriver.enabled = True
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_viewmap_banks(Operator):
+    bl_idname = "joydriver.viewmap_banks"
+    bl_label = "Banks of Viewport Mapping"
+    bl_description = "Switch the mapping on or off in every bank at once"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+    mode: EnumProperty(
+        items=[("ALL", "All", ""), ("NONE", "None", ""),
+               ("INVERT", "Invert", "")],
+        options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        if not 0 <= self.index < len(s.viewmaps):
+            return {"CANCELLED"}
+        v = s.viewmaps[self.index]
+        v.banks_off = (all_on() if self.mode == "ALL"
+                       else none_on() if self.mode == "NONE"
+                       else inverted(v.banks_off))
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_viewmap_bank_toggle(Operator):
+    bl_idname = "joydriver.viewmap_bank_toggle"
+    bl_label = "Bank of Viewport Mapping"
+    bl_description = "Switch the mapping on or off in this bank"
+    bl_options = {"REGISTER", "UNDO"}
+
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+    bank: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        if not 0 <= self.index < len(s.viewmaps):
+            return {"CANCELLED"}
+        v = s.viewmaps[self.index]
+        v.banks_off = toggled(v.banks_off, self.bank)
+        return {"FINISHED"}

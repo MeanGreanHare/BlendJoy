@@ -172,6 +172,199 @@ def _wave_t(m, key, now, carrier):
     return 0.5 + 0.5 * w * min(1.0, amp)
 
 
+def _anim_state(key, now):
+    st = _rt["anim"].get(key)
+    if st is None:
+        st = {"pos": 0.0, "dir": 1.0, "last": now, "btn": False,
+              "on": False, "running": False, "finishing": False,
+              "fcs": None, "fkey": None}
+        _rt["anim"][key] = st
+    return st
+
+
+def _action_fcurves(action, slot_name):
+    """The F-curves of an action for one slot (Blender 4.4+ slotted
+    actions), or all of them for an older action."""
+    out = []
+    layers = getattr(action, "layers", None)
+    if layers is None:
+        return list(getattr(action, "fcurves", []))
+    slots = list(getattr(action, "slots", []))
+    slot = None
+    for s in slots:
+        if slot_name and slot_name in (s.name_display,
+                                       getattr(s, "identifier", ""),
+                                       getattr(s, "name", "")):
+            slot = s
+    if slot is None:
+        for s in slots:
+            if getattr(s, "target_id_type", "OBJECT") == "OBJECT":
+                slot = s
+                break
+    if slot is None and slots:
+        slot = slots[0]
+    for layer in layers:
+        for strip in layer.strips:
+            try:
+                bag = strip.channelbag(slot) if slot is not None else None
+            except Exception:  # noqa: BLE001
+                bag = None
+            if bag is not None:
+                out.extend(bag.fcurves)
+    return out
+
+
+def _anim_apply(m, st, t):
+    """Pose the target object at position t (0..1) of the sequence."""
+    act, obj = m.anim_action, m.anim_target
+    if act is None or obj is None:
+        return
+    fkey = (act.name, m.anim_slot)
+    if st["fkey"] != fkey or st["fcs"] is None:
+        st["fcs"] = _action_fcurves(act, m.anim_slot)
+        st["fkey"] = fkey
+    lo, hi = _anim_range(m)
+    frame = lo + t * (hi - lo)
+    for fc in st["fcs"]:
+        try:
+            val = fc.evaluate(frame)
+            dp = fc.data_path
+            if dp.endswith('"]') and "[" in dp:
+                head, _, rest = dp.rpartition('["')
+                owner = obj.path_resolve(head) if head else obj
+                owner[rest[:-2]] = val
+                continue
+            head, _, prop = dp.rpartition(".")
+            owner = obj.path_resolve(head) if head else obj
+            if fc.array_index >= 0 and hasattr(
+                    getattr(owner, prop), "__len__"):
+                getattr(owner, prop)[fc.array_index] = val
+            else:
+                setattr(owner, prop, val)
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _anim_range(m):
+    if m.anim_custom_range or m.anim_action is None:
+        lo, hi = m.anim_start, m.anim_end_frame
+    else:
+        lo, hi = m.anim_action.frame_range
+    if hi <= lo:
+        hi = lo + 1.0
+    return float(lo), float(hi)
+
+
+def _anim_t(m, key, now, carrier):
+    """Animation position as 0..1 within the output range, or None to leave
+    the value alone (Hold Frame while stopped)."""
+    st = _anim_state(key, now)
+    dt = max(0.0, min(0.25, now - st["last"]))
+    st["last"] = now
+    gate = m.anim_gate
+    looping = m.anim_loop != "NONE"
+    was_running = st["running"]
+    fresh = False
+
+    if gate == "ALWAYS":
+        down = False
+        want = True
+    else:
+        j = _rt["joys"].get(m.device)
+        try:
+            if getattr(m, "virtual", False):    # the gate is a click
+                raise KeyError
+            down = (_virt_down(m.device, m.index)
+                    or (bool(j.get_button(_zero(m.index))) if j else False))
+        except Exception:  # noqa: BLE001
+            down = _rt["virt_map"].get(key, 0) > 0 and getattr(
+                m, "virtual", False)
+        press = down and not st["btn"]
+        st["btn"] = down
+        if gate == "HOLD":
+            want = down
+        elif gate == "TOGGLE" or (gate == "ONCE" and looping):
+            if press:
+                st["on"] = not st["on"]
+            want = st["on"]
+        else:                               # ONCE: every press restarts it
+            if press:
+                fresh = True
+                st["running"] = True
+                st["finishing"] = False
+                st["pos"] = 0.0
+                st["dir"] = 1.0
+            want = st["running"]
+    once = gate == "ONCE" and not looping
+
+    if want:
+        st["finishing"] = False
+        if not st["running"]:
+            st["running"] = True
+            if m.anim_stop != "HOLD" and not looping:
+                st["pos"] = 0.0
+                st["dir"] = 1.0
+    elif st["running"] and not once and m.anim_stop == "FINISH":
+        st["finishing"] = True
+    elif not once:
+        st["running"] = False
+        st["finishing"] = False
+        if m.anim_stop == "HOLD":
+            return None
+        st["pos"], st["dir"] = 0.0, 1.0
+        if m.anim_target is not None:
+            _anim_apply(m, st, 0.0)
+        return 0.0
+    if not st["running"]:
+        return None if m.anim_end == "HOLD" or once else 0.0
+    if fresh or not was_running:
+        dt = 0.0                            # time counts from the start
+
+    scene = bpy.context.scene
+    fps = 24.0
+    try:
+        fps = scene.render.fps / (scene.render.fps_base or 1.0)
+    except Exception:  # noqa: BLE001
+        pass
+    lo, hi = _anim_range(m)
+    myname = getattr(m, "name", "")
+    speed = (max(0.0, m.anim_speed) *
+             _mapping_norm(key[0], m.anim_speed_src, myname, carrier))
+    st["pos"] += st["dir"] * speed * fps * dt / (hi - lo)
+
+    ended = False
+    if st["pos"] >= 1.0:
+        if looping and m.anim_loop == "PING_PONG":
+            st["pos"], st["dir"] = 2.0 - st["pos"], -1.0
+            if st["pos"] < 0.0:
+                st["pos"] = 0.0
+        elif looping:
+            st["pos"] %= 1.0
+        else:
+            st["pos"] = 1.0
+            ended = True
+    elif st["pos"] <= 0.0 and st["dir"] < 0.0:
+        st["pos"], st["dir"] = -st["pos"], 1.0
+        if st["finishing"]:
+            st["pos"] = 0.0
+            ended = True
+    if st["finishing"] and looping and m.anim_loop == "LOOP" and \
+            st["pos"] < dt * speed * fps / (hi - lo) + 1e-9:
+        ended = True                        # wrapped: the loop is finished
+        st["pos"] = 0.0
+    t = max(0.0, min(1.0, st["pos"]))
+    if ended:
+        st["running"] = False
+        st["finishing"] = False
+        st["on"] = False
+        if m.anim_end == "REST" or st["pos"] == 0.0:
+            t = 0.0
+            st["pos"] = 0.0
+    if m.anim_target is not None:
+        _anim_apply(m, st, t)
+    return t
+
+
 def _timed_target(m, key, cur, goal, span, now):
     """Fixed-duration transition toward `goal` (buttons and hats)."""
     st = _rt["ramp"].get(key)
@@ -428,13 +621,14 @@ def _step_input(m, key, now, min_change, cur, carrier):
         return _set_step(m, key, now, min_change, cur)
     if m.source == "ENCODER" and getattr(m, "hat_mode", "") == "ANGLE":
         return _angle_step(m, key, now, min_change, cur)
-    wave = m.source == "WAVE"
+    wave = m.source in ("WAVE", "ANIM")
     ticks = 0                               # an encoder's ticks this run
     step_goal = None                        # set by Increment buttons
     rate = None                             # set by axes in Speed mode
     if wave:
         analog = False
-        t = _wave_t(m, key, now, carrier)
+        t = (_anim_t if m.source == "ANIM" else _wave_t)(
+            m, key, now, carrier)
         if t is None:
             return None                     # held: nothing to write
         _rt["raw"][key] = t * 2.0 - 1.0
@@ -556,6 +750,7 @@ def _step_input(m, key, now, min_change, cur, carrier):
                 t = 1.0 if on else 0.0
 
     k = _out_scale(m)
+    _rt["rate_in"][key] = (rate or 0.0, now)    # Scrub reads this
     if rate is not None:
         tapped = False
         if m.rate_tap and _eff_source(m) != "AXIS":

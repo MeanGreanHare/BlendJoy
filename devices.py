@@ -229,8 +229,8 @@ def _learn(m, key, second=False):
             m.set_learn = 0
             m.learning = False
         return
-    if m.source == "WAVE" and not second:
-        # A wave generator only needs its start/stop button.
+    if m.source in ("WAVE", "ANIM") and not second:
+        # A wave generator or animation only needs its start/stop button.
         found = _detect_button(key)
         if found is not None:
             m.device, m.index = found       # (device, button), 1-based

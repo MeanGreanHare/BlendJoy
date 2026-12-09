@@ -4,6 +4,7 @@
 import bpy
 from bpy.props import (
     BoolProperty,
+    BoolVectorProperty,
     CollectionProperty,
     EnumProperty,
     FloatProperty,
@@ -25,7 +26,7 @@ from .common import (
     _src_of,
     _rt,
 )
-from .common import _guarded, _mapping_devices, _pad_items
+from .common import _guarded, _mapping_devices, _pad_items, _redraw_ui
 from .icons import _icon_reset
 from .visimages import _vis_fix_update, _vis_image_update, _vis_touch
 from .nicknames import DEFAULT_FORMAT, _clean, _remember
@@ -80,6 +81,11 @@ def _name_update(self, context):
         for sw in sc.joydriver.bank_switches:
             if sw.virtual == old:
                 sw.virtual = new            # a switch follows its button
+        for a in sc.joydriver.actions:
+            if a.virtual == old:
+                a.virtual = new
+            if a.scrub_mapping == old:
+                a.scrub_mapping = new
     self.prev_name = new
 
 
@@ -130,7 +136,7 @@ _bank_item_cache = []
 def _bank_items(self, context):
     """The Bank dropdown: All, then each bank by name. A bank number beyond
     the current bank count stays listed while a mapping uses it."""
-    items = [("0", "All", "Active in every bank", "NONE", 0)]
+    items = [("0", "Bank 0", "Active in every bank", "NONE", 0)]
     try:
         s = self.id_data.joydriver
         count = s.bank_count
@@ -194,6 +200,11 @@ def _source_items(multi):
              "controller view. Each channel is virtual (dragged with the "
              "element's handles) or reads an axis, hat, button pair or "
              "encoder"))
+        items.append(
+            ("ANIM", "Animation",
+             "Play a Blender action when triggered, started like a wave "
+             "generator: always, while a button is held, toggled, or once "
+             "per press"))
         items.append(
             ("MULTI", "Multi-Source",
              "Read two inputs at the same time, each with its own settings, "
@@ -418,7 +429,7 @@ def _input_annotations(multi):
                 ("TOGGLE", "Toggle with Button",
                  "Each press starts or stops the wave"),
             ],
-            default="ALWAYS",
+            default="TOGGLE",
             description="A stopped wave rests at the middle of the output range",
         ),
         "wave_stop": EnumProperty(
@@ -492,7 +503,7 @@ def _virtual_update(self, context):
     if self.virtual:
         self.learning = False
         self.learning2 = False
-        if self.source not in ("BUTTON", "WAVE", "HAT_X", "HAT_Y",
+        if self.source not in ("BUTTON", "WAVE", "ANIM", "HAT_X", "HAT_Y",
                                "BUTTON_PAIR", "AXIS", "ENCODER",
                                "BUTTON_SET"):
             self.source = "BUTTON"
@@ -520,7 +531,7 @@ def _set_count_update(self, context):
 
 class JOYDRIVER_SetButton(PropertyGroup):
     """One button of a Button Set mapping."""
-    device: IntProperty(name="Device", min=1, default=1,
+    device: IntProperty(name="Device", min=0, default=1,
                         description="Device number, from 1")
     index: IntProperty(name="Button", min=1, default=1,
                        description="Button number, from 1")
@@ -611,8 +622,98 @@ def _mapping_annotations():
     return d
 
 
+def _anim_touch(self, context):
+    _redraw_ui()
+
+
+def _anim_annotations():
+    """The settings of an Animation mapping, which plays a Blender action."""
+    return {
+        "anim_action": PointerProperty(
+            name="Action", type=bpy.types.Action, update=_anim_touch,
+            description="The action to play"),
+        "anim_slot": StringProperty(
+            name="Slot", update=_anim_touch,
+            description="Which slot of the action to play (empty: the "
+                        "first one made for objects)"),
+        "anim_target": PointerProperty(
+            name="Apply To", type=bpy.types.Object, update=_anim_touch,
+            description="The object the action's animation is applied to "
+                        "while it plays. Leave empty to only use the "
+                        "mapping's output (the position in the sequence, "
+                        "0 to 1) with drivers. Do not also assign the "
+                        "action to this object"),
+        "anim_custom_range": BoolProperty(
+            name="Custom Range", default=False, update=_anim_touch,
+            description="Play only part of the action instead of its whole "
+                        "frame range"),
+        "anim_start": FloatProperty(
+            name="Start", default=1.0, update=_anim_touch,
+            description="First frame to play"),
+        "anim_end_frame": FloatProperty(
+            name="End", default=250.0, update=_anim_touch,
+            description="Last frame to play"),
+        "anim_gate": EnumProperty(
+            name="Run",
+            items=[
+                ("ONCE", "Once per Press",
+                 "Each press plays the sequence once, from the start"),
+                ("ALWAYS", "Always", "Plays continuously"),
+                ("HOLD", "While Button Held",
+                 "Plays only while the button is held"),
+                ("TOGGLE", "Toggle with Button",
+                 "Each press starts or stops it"),
+            ],
+            default="ONCE",
+            description="What starts the sequence"),
+        "anim_loop": EnumProperty(
+            name="Repeat",
+            items=[
+                ("NONE", "Play Once",
+                 "Play to the end of the sequence and stay there"),
+                ("LOOP", "Loop", "Start over when it reaches the end"),
+                ("PING_PONG", "Ping-Pong",
+                 "Play forwards, then backwards, and so on"),
+            ],
+            default="NONE",
+            description="What happens when the sequence reaches its end "
+                        "while it is still running"),
+        "anim_stop": EnumProperty(
+            name="When Stopped",
+            items=[
+                ("REST", "Return to Start",
+                 "Snap back to the first frame"),
+                ("HOLD", "Hold Frame",
+                 "Stay where it is; it resumes from that point"),
+                ("FINISH", "Play to End",
+                 "Keep playing until the end of the sequence (or the "
+                 "start, in a ping-pong), then stop"),
+            ],
+            default="HOLD",
+            description="What the sequence does when the button stops it"),
+        "anim_end": EnumProperty(
+            name="When Finished",
+            items=[
+                ("HOLD", "Hold the End", "Stay on the last frame"),
+                ("REST", "Return to Start",
+                 "Snap back to the first frame"),
+            ],
+            default="HOLD",
+            description="What a sequence that is not repeated does when it "
+                        "reaches its end"),
+        "anim_speed": FloatProperty(
+            name="Speed", default=1.0, min=0.01, max=100.0, soft_max=10.0,
+            description="Playback speed (1 = the scene's frame rate)"),
+        "anim_speed_src": StringProperty(
+            name="Speed Control",
+            description="Scale the speed by another mapping's position "
+                        "within its output range (0 to 1)"),
+    }
+
+
 def _mapping_annotations_base():
     return {
+        **_anim_annotations(),
         "bset": CollectionProperty(type=JOYDRIVER_SetButton),
         "set_count": IntProperty(
             name="Buttons", min=1, max=64, default=4,
@@ -729,6 +830,26 @@ _ACTION_KINDS = [
     ("MUTE", "Toggle Mute",
      "Mute or unmute BlendJoy drivers (all, one bank, or one mapping) so "
      "keyframes play back"),
+    ("PLAY", "Play / Pause",
+     "Start the timeline playing forward, or pause it if it is playing"),
+    ("REVERSE", "Play Reverse",
+     "Start the timeline playing backward, or pause it if it is playing"),
+    ("STOP", "Stop",
+     "Stop playback and return to the first frame"),
+    ("SCRUB", "Scrub",
+     "Move through the timeline with an encoder (frames per tick), or with "
+     "any input in Speed mode, or put an Absolute axis across the frame "
+     "range"),
+    ("CAMERA", "Change Camera",
+     "Make the next, the previous or a chosen camera the scene camera"),
+    ("JUMP", "Jump to Frame",
+     "Go to the next (or previous) frame or timecode of a list you make"),
+    ("PYTHON", "Python",
+     "Run a Python command or a script from the Text editor when the "
+     "button is pressed"),
+    ("KEYCAM", "Key Camera",
+     "Add a keyframe that switches to the active camera: binds it to a "
+     "timeline marker at the current frame"),
 ]
 _ACTION_INPUTS = [
     ("BUTTON", "Button", ""),
@@ -736,6 +857,12 @@ _ACTION_INPUTS = [
     ("HAT_DOWN", "Hat Down", ""),
     ("HAT_LEFT", "Hat Left", ""),
     ("HAT_RIGHT", "Hat Right", ""),
+    ("HAT_Y", "Hat Up / Down", "Both ways of the hat: down does the "
+     "opposite of up (Play / Reverse, Jump + / Jump -, next / previous)"),
+    ("HAT_X", "Hat Left / Right", "Both ways of the hat: left does the "
+     "opposite of right"),
+    ("BUTTON_PAIR", "Button Pair", "Two buttons: the second does the "
+     "opposite of the first"),
 ]
 
 
@@ -779,6 +906,8 @@ class JOYDRIVER_LinkedState(PropertyGroup):
                               update=_linked_active_update)
     vis_active_tab: IntProperty(default=0)
     vis_active_elem: IntProperty(default=-1)
+    active_action: IntProperty(default=0, min=0)
+    active_viewmap: IntProperty(default=0, min=0)
     carrier: PointerProperty(type=getattr(bpy.types, "Text", None))
     drivers_muted: BoolProperty(
         name="Drivers Muted", default=False,
@@ -786,12 +915,60 @@ class JOYDRIVER_LinkedState(PropertyGroup):
                     "in the linked file and cannot be muted)")
 
 
+def _scrub_pick_update(self, context):
+    """A scrub action belongs to the device of the mapping it reads, so a
+    controller profile keeps it."""
+    try:
+        m = context.scene.joydriver.mappings.get(self.scrub_mapping)
+    except Exception:  # noqa: BLE001
+        m = None
+    if m is not None:
+        self.device = max(1, int(m.device))
+
+
+def _scene_fps():
+    try:
+        r = bpy.context.scene.render
+        return r.fps / (r.fps_base or 1.0)
+    except Exception:  # noqa: BLE001
+        return 24.0
+
+
+def _jump_tc_get(self):
+    from .timecode import to_timecode
+    return to_timecode(self.frame, _scene_fps())
+
+
+def _jump_tc_set(self, value):
+    from .timecode import from_timecode
+    f = from_timecode(value, _scene_fps())
+    if f is not None:
+        self.frame = f
+
+
+class JOYDRIVER_JumpFrame(PropertyGroup):
+    """One saved frame of a Jump to Frame list."""
+    name: StringProperty(name="Name", default="",
+                         description="Optional name for this frame")
+    frame: IntProperty(name="Frame", default=1,
+                       description="The frame to go to")
+    timecode: StringProperty(
+        name="Timecode", get=_jump_tc_get, set=_jump_tc_set,
+        description="The same frame as mm:ss+ff (the frames come after the "
+                    "seconds; the hours show only past an hour). Also "
+                    "accepts hh:mm:ss+ff, ss+ff or a plain frame number")
+
+
 class JOYDRIVER_Action(PropertyGroup):
-    kind: EnumProperty(name="Action", items=_ACTION_KINDS, default="KEY")
-    device: IntProperty(name="Device", min=1, default=1)
+    kind: EnumProperty(name="Command", items=_ACTION_KINDS, default="KEY")
+    device: IntProperty(name="Device", min=0, default=1)
     input: EnumProperty(name="Input", items=_ACTION_INPUTS, default="BUTTON")
     index: IntProperty(name="Index", min=1, default=1,
                        description="Button number, or hat number (from 1)")
+    device2: IntProperty(name="Device 2", min=0, default=1)
+    index2: IntProperty(name="Button 2", min=1, default=1,
+                        description="The second button of a Button Pair")
+    learning2: BoolProperty(default=False)
     frames: IntProperty(
         name="Frames", default=10,
         description="Frames to move on each press. Negative goes backwards")
@@ -825,6 +1002,90 @@ class JOYDRIVER_Action(PropertyGroup):
                ("MAPPING", "One Mapping", "")])
     mute_bank: IntProperty(name="Bank", default=1, min=1, max=128)
     mute_mapping: StringProperty(name="Mapping")
+    virtual: StringProperty(
+        name="Virtual", default="",
+        description="A virtual button (or Button Set) of the mappings list "
+                    "that works as this command when it is clicked in the "
+                    "controller view. Leave empty to use the Device and "
+                    "input")
+    virtual_cell: IntProperty(
+        name="Set Button", min=1, default=1,
+        description="Which button of the Button Set runs this command")
+    scrub_mapping: StringProperty(
+        name="Scrub With", update=_scrub_pick_update,
+        description="The mapping that scrubs: an Encoder, or any input in "
+                    "Speed mode, or an Absolute axis. Works for virtual "
+                    "mappings too, so an element of the controller view "
+                    "can scrub")
+    scrub_frames: FloatProperty(
+        name="Frames per Tick", default=1.0, soft_min=0.1, soft_max=10.0,
+        description="Encoder: frames moved for each tick (fractions add "
+                    "up)")
+    scrub_speed: FloatProperty(
+        name="Frames per Second", default=60.0, min=1.0, soft_max=240.0,
+        description="Speed mode: frames per second at full deflection")
+    scrub_wrap: BoolProperty(
+        name="Wrap Around", default=False,
+        description="Going past the last frame continues at the first (and "
+                    "the other way). Off stops at the ends")
+    camera_mode: EnumProperty(
+        name="Camera", default="NEXT",
+        items=[("NEXT", "Next", "The next camera of the scene (by name)"),
+               ("PREV", "Previous", "The previous camera of the scene"),
+               ("PICK", "Chosen", "One particular camera")])
+    camera_object: StringProperty(name="Camera Object")
+    py_mode: EnumProperty(
+        name="Source", default="LINE",
+        items=[("LINE", "Command", "A line of Python typed here"),
+               ("TEXT", "Script", "A script from the Text editor")])
+    py_line: StringProperty(
+        name="Command", default="",
+        description="Python to run. 'bpy' and 'scene' (the scene) are "
+                    "available. Separate statements with ;")
+    py_text: PointerProperty(
+        name="Script", type=getattr(bpy.types, "Text", None),
+        description="The script to run: the whole text, as the Run Script "
+                    "button of the Text editor would. 'bpy' and 'scene' are "
+                    "available")
+    banks_open: BoolProperty(
+        name="Works in banks", default=False,
+        description="Show the bank list")
+    banks_off: StringProperty(
+        name="Off in Banks", default="",
+        description="The banks in which this command does nothing, as a list "
+                    "of numbers. Empty: it works in every bank")
+    bank_row: IntProperty(default=0, min=0)
+    jump_name: StringProperty(
+        name="List Name", default="Frames",
+        description="Name of this list of frames, shown in the command mappings list")
+    jump_frames: CollectionProperty(type=JOYDRIVER_JumpFrame)
+    jump_row: IntProperty(default=0, min=0)
+    jump_timecode: BoolProperty(
+        name="Timecode", default=False,
+        description="Show and enter the frames as timecode (mm:ss+ff) "
+                    "instead of frame numbers")
+    jump_reverse: BoolProperty(
+        name="Reverse", default=False,
+        description="A button goes to the previous frame of the list instead "
+                    "of the next. A hat goes to the next with its positive "
+                    "direction and the previous with its negative one")
+    jump_wrap: BoolProperty(
+        name="Wrap to Start", default=True,
+        description="After the last frame go back to the first (and from "
+                    "the first to the last when going backward). Off stops "
+                    "at the ends")
+    camera_select: BoolProperty(
+        name="Select Camera", default=True,
+        description="Also select the camera and make it the active object")
+    camera_marker: BoolProperty(
+        name="Bind to Marker", default=True,
+        description="When timeline markers bind cameras, Blender switches "
+                    "back to the marker's camera. This binds the new camera "
+                    "to a marker at the current frame so that it stays")
+    camera_view: BoolProperty(
+        name="Snap Viewport", default=True,
+        description="Also switch the 3D viewports to the view through the "
+                    "scene camera")
     learning: BoolProperty(name="Learning", default=False)
     alias: StringProperty(
         name="Input Alias", default="",
@@ -858,8 +1119,121 @@ def _target_set(self, value):
     self.target = value
 
 
+_VM_KINDS = [("ORBIT", "Orbit", "Rotate the view"),
+             ("PAN", "Pan", "Move the view's centre"),
+             ("ZOOM", "Zoom", "Move closer or further away"),
+             ("OBJECT", "Object", "Move, rotate or scale the active or "
+              "selected objects")]
+_VM_AXES = [("X", "X", "Orbit: tilt up/down. Pan: right/left (absolute: "
+             "world X)"),
+            ("Y", "Y", "Orbit: roll. Pan: up/down (absolute: world Y)"),
+            ("Z", "Z", "Orbit: turn left/right. Pan: forward/back "
+             "(absolute: world Z)")]
+_VM_MODES = [("SPEED", "Speed", "The input's deflection is a rate"),
+             ("INCREMENT", "Increment", "Each push moves one step"),
+             ("ABSOLUTE", "Absolute", "The input sets the value across a "
+              "range")]
+_VM_SOURCES = [("AXIS", "Axis", "A joystick axis"),
+               ("HAT_X", "Hat X", "A hat, left / right"),
+               ("HAT_Y", "Hat Y", "A hat, up / down"),
+               ("BUTTON_PAIR", "Button Pair", "Two buttons, one for each "
+                "direction"),
+               ("MAPPING", "Driver Mapping", "An input of the Driver "
+                "Mappings list, including a virtual joystick axis, hat or "
+                "button pair")]
+
+
+def _vm_defaults_update(self, context):
+    from .viewmaps import defaults_for
+    defaults_for(self)
+
+
+class JOYDRIVER_ViewMap(PropertyGroup):
+    enabled: BoolProperty(name="Active", default=True)
+    transform: EnumProperty(name="Transform", items=_VM_KINDS,
+                            default="ORBIT", update=_vm_defaults_update)
+    axis: EnumProperty(name="Axis", items=_VM_AXES, default="Z",
+                       update=_vm_defaults_update)
+    mode: EnumProperty(name="Mode", items=_VM_MODES, default="SPEED")
+    source: EnumProperty(name="Input", items=_VM_SOURCES, default="AXIS")
+    device: IntProperty(name="Device", min=0, default=1)
+    index: IntProperty(name="Index", min=1, default=1)
+    device2: IntProperty(name="Device 2", min=0, default=1)
+    index2: IntProperty(name="Index 2", min=1, default=1)
+    src2: StringProperty(default="")
+    mapping: StringProperty(name="Mapping")
+    trigger: BoolProperty(name="Trigger", default=False,
+                          description="The axis rests at -1 (a trigger): "
+                                      "it reads 0 to 1")
+    out_min: FloatProperty(default=-1.0)
+    out_max: FloatProperty(default=1.0)
+    invert: BoolProperty(name="Invert", default=False)
+    deadzone: FloatProperty(name="Dead Zone", default=0.1, min=0.0,
+                            max=0.95)
+    speed: FloatProperty(
+        name="Speed", default=90.0,
+        description="Orbit: degrees per second at full deflection. Pan: "
+                    "view distances per second. Zoom: how fast the distance "
+                    "shrinks (1 = by a factor of e each second)")
+    step: FloatProperty(
+        name="Step", default=15.0, min=0.0,
+        description="Orbit: degrees per push. Pan: fraction of the view "
+                    "distance. Zoom: fraction closer (0.25 = 25%)")
+    repeat: FloatProperty(
+        name="Repeat", default=0.0, min=0.0, max=30.0,
+        description="Steps per second while held (0 = one step per push)")
+    range_min: FloatProperty(
+        name="Min", default=-180.0,
+        description="The value at the input's low end (degrees, world "
+                    "units or distance)")
+    range_max: FloatProperty(name="Max", default=180.0,
+                             description="The value at the input's high end")
+    hold_on: BoolProperty(
+        name="Hold Button", default=False,
+        description="This mapping works only while its Hold button is "
+                    "held. Several mappings can use the same button")
+    hold_device: IntProperty(name="Device", min=0, default=1)
+    hold_index: IntProperty(name="Button", min=0, default=0)
+    hold_mapping: StringProperty(
+        name="Virtual Button",
+        description="Use a virtual button of the Driver Mappings as the "
+                    "Hold button")
+    hold_learning: BoolProperty(default=False)
+    banks_open: BoolProperty(
+        name="Works in banks", default=False,
+        description="Show the bank list")
+    obj_chan: BoolVectorProperty(
+        name="Channels", size=9, default=(False,) * 9,
+        description="Which channels an Object mapping drives. Row by row: "
+                    "X, Y, Z; each row Location, Rotation, Scale")
+    obj_target: EnumProperty(
+        name="Objects", default="ACTIVE",
+        items=[("ACTIVE", "Active", "The active object"),
+               ("SELECTED", "Selected", "Every selected object")])
+    obj_speed: FloatVectorProperty(
+        name="Speed", size=3, default=(2.0, 90.0, 1.0),
+        description="Per second at full deflection: Location (units), "
+                    "Rotation (degrees), Scale (added to the scale)")
+    obj_step: FloatVectorProperty(
+        name="Step", size=3, default=(1.0, 15.0, 0.1),
+        description="Per push: Location (units), Rotation (degrees), "
+                    "Scale (added to the scale)")
+    obj_min: FloatVectorProperty(
+        name="Min", size=3, default=(-5.0, -180.0, 0.1),
+        description="The value at the input's low end")
+    obj_max: FloatVectorProperty(
+        name="Max", size=3, default=(5.0, 180.0, 3.0),
+        description="The value at the input's high end")
+    banks_off: StringProperty(
+        name="Banks Off", default="",
+        description="The banks this mapping does not work in (empty = all)")
+    bank_row: IntProperty(default=0, min=0)
+    learning: BoolProperty(default=False)
+    learning2: BoolProperty(default=False)
+
+
 class JOYDRIVER_BankSwitch(PropertyGroup):
-    device: IntProperty(name="Device", min=1, default=1)
+    device: IntProperty(name="Device", min=0, default=1)
     button: IntProperty(name="Button", min=1, default=1)
     mode: EnumProperty(name="Mode", items=_BANK_MODES, default="SELECT")
     target: IntProperty(name="Target Bank", min=1, max=128, default=2)
@@ -939,6 +1313,34 @@ def _bank_count_update(self, context):
 
 
 _filter_items_cache = []
+
+
+_bank_pick_cache = []
+_bank_slot_cache = []
+
+
+def _bank_pick_items(self, context):
+    """The banks of this configuration, for choosing one to export."""
+    global _bank_pick_cache
+    items = [(str(b), "%d: %s" % (b, _bank_name(self, b)), "")
+             for b in range(0, max(1, self.bank_count) + 1)]
+    _bank_pick_cache = _pad_items(self, "bank_export_pick", items,
+                                  lambda k: "X%d" % k)
+    return _bank_pick_cache
+
+
+def _bank_slot_items(self, context):
+    """The bank slots a bank file can be put into, and a new one."""
+    global _bank_slot_cache
+    items = [(str(b), "%d: %s" % (b, _bank_name(self, b)),
+              "Put the bank here")
+             for b in range(0, max(1, self.bank_count) + 1)]
+    if self.bank_count < 128:
+        items.append(("NEW", "New bank slot",
+                      "Add a bank at the end of the list"))
+    _bank_slot_cache = _pad_items(self, "bank_import_slot", items,
+                                  lambda k: "X%d" % k)
+    return _bank_slot_cache
 
 
 @_guarded("the device filter", [("ALL", "All Inputs", "Show every mapping")])
@@ -1080,6 +1482,35 @@ class JOYDRIVER_VPoint(PropertyGroup):
     keeps its shape when the ends move."""
     u: FloatProperty(default=0.5)
     v: FloatProperty(default=0.0)
+
+
+class JOYDRIVER_VSeg(PropertyGroup):
+    """The look of one segment of a split element. Width and height are 0
+    while the segment keeps the size of the piece it was cut from."""
+    shape: EnumProperty(
+        name="Shape", default="ORIGINAL", update=_vis_touch,
+        items=[("ORIGINAL", "Original", "The piece the segment was cut from"),
+               ("RECT", "Rectangle", "A rectangle"),
+               ("CIRCLE", "Circle", "A circle (an ellipse when the width "
+                                    "and height differ)")])
+    w: FloatProperty(
+        name="Width", default=0.0, min=0.0, soft_max=500.0, update=_vis_touch,
+        description="Width of this segment (0 = the size it was cut at)")
+    h: FloatProperty(
+        name="Height", default=0.0, min=0.0, soft_max=500.0,
+        update=_vis_touch,
+        description="Height of this segment (0 = the size it was cut at)")
+
+
+def _split_update(self, context):
+    """Switching Split Segments on makes room for the segments' settings
+    and pictures."""
+    if self.split_segs:
+        while len(self.seg_data) < 64:
+            self.seg_data.add()
+        while len(self.cells) < 4:
+            self.cells.add()
+    _vis_touch(self, context)
 
 
 def _sync_points(points, n):
@@ -1293,6 +1724,45 @@ class JOYDRIVER_VElem(PropertyGroup):
         description=("How a hat or button pair is split into two click "
                      "halves: left (negative) and right (positive), or when "
                      "on, bottom (negative) and top (positive)"))
+    split_segs: BoolProperty(
+        name="Split Segments", default=False, update=_split_update,
+        description=("Draw each segment (the halves of a hat or button pair, "
+                     "the four sides of two hats, the buttons of a button "
+                     "set) as its own piece. Ctrl+drag a segment in the "
+                     "layout to move it away; a wire joins it to its "
+                     "original spot"))
+    seg_offs: CollectionProperty(type=JOYDRIVER_VPoint)
+    seg_data: CollectionProperty(type=JOYDRIVER_VSeg)
+    seg_active: IntProperty(
+        name="Segment", default=0, min=0, max=63, update=_vis_touch,
+        description="The segment whose shape, size and picture are shown "
+                    "below (Ctrl+click or Ctrl+drag a segment to pick it "
+                    "in the layout)")
+    seg_wire_color: FloatVectorProperty(
+        name="Wire Color", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0,
+        default=(0.75, 0.8, 0.95), update=_vis_touch,
+        description="Color of the wire from a moved segment to its "
+                    "original spot")
+    seg_wire_thickness: FloatProperty(
+        name="Wire Thickness", default=2.0, min=0.5, soft_max=12.0,
+        update=_vis_touch,
+        description="Thickness of the segment wires (view units)")
+    use_seg_wire_active: BoolProperty(
+        name="Activation Color", default=False, update=_vis_touch,
+        description="Give a segment's wire another color while that "
+                    "segment is pressed")
+    seg_wire_active_color: FloatVectorProperty(
+        name="Active Wire Color", subtype="COLOR_GAMMA", size=3, min=0.0,
+        max=1.0, default=(1.0, 0.85, 0.2), update=_vis_touch,
+        description="Color of a segment's wire while the segment is pressed")
+    use_wire_active: BoolProperty(
+        name="Activation Color", default=False, update=_vis_touch,
+        description="Give the wire another color while the input it is "
+                    "connected to is active")
+    wire_active_color: FloatVectorProperty(
+        name="Active Wire Color", subtype="COLOR_GAMMA", size=3, min=0.0,
+        max=1.0, default=(1.0, 0.85, 0.2), update=_vis_touch,
+        description="Color of the wire while its input is active")
     cells: CollectionProperty(type=JOYDRIVER_VCell)
     set_layout: EnumProperty(
         name="Arrangement", default="GRID", update=_vis_touch,
@@ -1425,6 +1895,10 @@ class JOYDRIVER_VElem(PropertyGroup):
         description="Color of the shape when the input is fully negative")
     show_label: BoolProperty(name="Show Label", default=True,
                              update=_vis_touch)
+    fit_text: BoolProperty(
+        name="Fit Text", default=True, update=_vis_touch,
+        description="Size the text to the box (or the input element), with "
+                    "a margin, instead of using the Size setting")
     layers: CollectionProperty(type=JOYDRIVER_VLayer)
     active_layer: IntProperty(options={"HIDDEN"})
 
@@ -1522,6 +1996,27 @@ class JOYDRIVER_Settings(PropertyGroup):
         name="Show", items=_filter_items,
         description="Only list the mappings that use this controller")
     mappings: CollectionProperty(type=JOYDRIVER_Mapping)
+    bank_export_pick: EnumProperty(
+        name="Bank", items=_bank_pick_items,
+        description="The bank to save to a file")
+    bank_export_zero: BoolProperty(
+        name="Include Bank 0", default=False,
+        description="Merge Bank 0 (what is shared by every bank) into the "
+                    "file with the chosen bank. Imported, it all goes into "
+                    "the one slot you pick")
+    bank_export_name: StringProperty(
+        name="Name", default="",
+        description="Name of the file (empty: the bank's name)")
+    bank_import_file: StringProperty(
+        name="File", subtype="FILE_PATH", default="",
+        description="A bank file saved by Export Bank")
+    bank_import_slot: EnumProperty(
+        name="Into", items=_bank_slot_items,
+        description="The bank slot to put the file's bank in")
+    bank_import_replace: BoolProperty(
+        name="Replace what is there", default=False,
+        description="Remove what the slot already holds first. Off: the "
+                    "imported items are added to it")
     bank_count: IntProperty(
         name="Banks", default=2, min=1, max=128, update=_bank_count_update,
         description="How many banks (sets of mappings) are available")
@@ -1586,6 +2081,7 @@ class JOYDRIVER_Settings(PropertyGroup):
         description="Which configuration the panels edit: the scene's or "
                     "that of a collection")
     elem_bank_mig: BoolProperty(default=False, options={"HIDDEN"})
+    wave_toggle_mig: BoolProperty(default=False, options={"HIDDEN"})
     bank_list_index: IntProperty(default=0, min=0, options={"HIDDEN"},
                                  update=lambda self, ctx: _bank_list_update(self))
     bank_all_label: StringProperty(
@@ -1658,6 +2154,19 @@ class JOYDRIVER_Settings(PropertyGroup):
                     "so the active bank stays live while the rest play "
                     "back their keyframes")
     actions: CollectionProperty(type=JOYDRIVER_Action)
+    active_action: IntProperty(default=0, min=0)
+    viewmaps: CollectionProperty(type=JOYDRIVER_ViewMap)
+    active_viewmap: IntProperty(default=0, min=0)
+    driver_maps_on: BoolProperty(
+        name="Driver Mappings On", default=True,
+        description="Off: the driver mappings stop reading their inputs "
+                    "(their outputs stay where they were)")
+    command_maps_on: BoolProperty(
+        name="Command Mappings On", default=True,
+        description="Off: the command mappings do nothing")
+    view_maps_on: BoolProperty(
+        name="Viewport Mappings On", default=True,
+        description="Off: the viewport mappings do nothing")
     pickup: BoolProperty(
         name="Avoid Jumps", default=False,
         description=("After switching banks, a mapping stays frozen until "

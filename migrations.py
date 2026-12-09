@@ -40,6 +40,18 @@ def _migrate_wave_gate():
             pass
 
 
+def _migrate_wave_toggle(s):
+    """New wave generators start in Toggle mode. A wave made before that
+    which never had its Run setting chosen kept the old default, Always:
+    write it down so it keeps running as it did."""
+    if s.wave_toggle_mig:
+        return
+    s.wave_toggle_mig = True
+    for m in s.mappings:
+        if m.source == "WAVE" and "wave_gate" not in m.keys():
+            m.wave_gate = "ALWAYS"
+
+
 def _migrate_step_limit(s):
     """Increment used its own Limit; it now counts between Output Min and
     Max. Turn an older input's Limit into the same range, once. Inputs

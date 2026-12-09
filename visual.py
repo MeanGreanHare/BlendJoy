@@ -115,6 +115,8 @@ def _state_of(sc, s, name):
     eff = _eff_source(m)
     if m.source == "WAVE":
         v = 2.0 * n - 1.0
+    elif m.source == "ANIM":
+        v = n
     elif m.source == "MULTI" or eff == "BUTTON" or _is_trigger(m):
         v = n
     else:
@@ -1027,6 +1029,241 @@ def _elem_visible(s, e):
     return not e.bank or e.bank == s.active_bank
 
 
+_TWO_SIDES = ("R", "L", "T", "B")
+
+
+def _ident(x, y):
+    return (x, y)
+
+
+def _seg_kind(s, e):
+    """What a splittable element is cut into: ("SET", n, False) the buttons
+    of a set, ("SIDES", n, False) the sides of two hats or of a stick (right,
+    left, top, bottom), ("HALVES", 2, vertical) the two halves of a hat, a
+    pair or a slider. None when the element cannot split."""
+    if e.kind != "INPUT" or not e.mapping:
+        return None
+    m = s.mappings.get(e.mapping)
+    if m is None:
+        return None
+    if m.source == "BUTTON_SET":
+        n = len(m.bset)
+        return ("SET", n, False) if n > 0 else None
+    if _axis_map(s, e.mapping) is not None:
+        if getattr(e, "drag_mode", "LINEAR") == "STICK":
+            return ("SIDES",
+                    4 if _axis_map(s, e.mapping_y) is not None else 2, False)
+        return ("HALVES", 2, bool(
+            getattr(e, "drag_mode", "LINEAR") == "LINEAR"
+            and getattr(e, "drag_vertical", False)))
+    two = _two_hats(s, e)
+    if two is not None:
+        return ("SIDES", 4 if two[1] is not None else 2, False)
+    if _hatlike(m):
+        return ("HALVES", 2, bool(getattr(e, "split_vertical", False)))
+    return None
+
+
+def _seg_count(s, e):
+    k = _seg_kind(s, e)
+    return k[1] if k else 0
+
+
+def _segs_on(s, e):
+    return bool(getattr(e, "split_segs", False)) and _seg_count(s, e) > 0
+
+
+def _seg_off(e, i):
+    """Where segment `i` has been moved to, in the element's own frame."""
+    if 0 <= i < len(e.seg_offs):
+        h = e.seg_offs[i]
+        return h.u, h.v
+    return 0.0, 0.0
+
+
+def _seg_set_off(e, i, u, v):
+    while len(e.seg_offs) <= i:
+        h = e.seg_offs.add()
+        h.u = h.v = 0.0
+    e.seg_offs[i].u, e.seg_offs[i].v = u, v
+
+
+def _seg_look(e, i):
+    """(shape, width, height) chosen for segment `i`."""
+    if 0 <= i < len(e.seg_data):
+        d = e.seg_data[i]
+        return d.shape, d.w, d.h
+    return "ORIGINAL", 0.0, 0.0
+
+
+def _seg_set_size(e, i, w, h):
+    while len(e.seg_data) <= i:
+        e.seg_data.add()
+    e.seg_data[i].w, e.seg_data[i].h = w, h
+
+
+def _seg_polys_rest(s, e, i, inset=0.0):
+    """The polygons (own frame) of segment `i` before it is moved or
+    resized."""
+    kind = _seg_kind(s, e)
+    if kind[0] == "SET":
+        return [_set_cells(e, kind[1])[i][0]]
+    if kind[0] == "SIDES":
+        return _side_polys(e, _TWO_SIDES[i], inset, _ident)
+    return _half_polys(e, kind[2], i == 0, inset, _ident)
+
+
+def _seg_box(s, e, i):
+    """Centre and size of the box around segment `i` at home."""
+    pts = [q for poly in _seg_polys_rest(s, e, i) for q in poly]
+    xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+    return ((min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5,
+            max(xs) - min(xs), max(ys) - min(ys))
+
+
+def _seg_geom(s, e, i, inset=0.0):
+    """(polygons, (centre x, centre y), (width, height)) of segment `i`
+    where it is now: moved, and resized or reshaped when asked."""
+    bcx, bcy, bw, bh = _seg_box(s, e, i)
+    shape, w, h = _seg_look(e, i)
+    dx, dy = _seg_off(e, i)
+    nw, nh = (w if w > 0 else bw), (h if h > 0 else bh)
+    ccx, ccy = bcx + dx, bcy + dy
+    if shape == "ORIGINAL":
+        sx = nw / bw if bw > 1e-9 else 1.0
+        sy = nh / bh if bh > 1e-9 else 1.0
+        polys = [[(bcx + (x - bcx) * sx + dx, bcy + (y - bcy) * sy + dy)
+                  for x, y in poly]
+                 for poly in _seg_polys_rest(s, e, i, inset)]
+        return polys, (ccx, ccy), (nw, nh)
+    rw, rh = max(nw - 2 * inset, 0.0) * 0.5, max(nh - 2 * inset, 0.0) * 0.5
+    if shape == "RECT":
+        poly = [(ccx - rw, ccy - rh), (ccx + rw, ccy - rh),
+                (ccx + rw, ccy + rh), (ccx - rw, ccy + rh)]
+    else:
+        poly = [(ccx + rw * math.cos(2 * math.pi * j / 32),
+                 ccy + rh * math.sin(2 * math.pi * j / 32))
+                for j in range(32)]
+    return [poly], (ccx, ccy), (nw, nh)
+
+
+def _in_poly(pts, x, y):
+    inside = False
+    n = len(pts)
+    for j in range(n):
+        x1, y1 = pts[j]
+        x2, y2 = pts[(j + 1) % n]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            inside = not inside
+    return inside
+
+
+def _seg_at(s, e, px, py):
+    """The segment under a point of the element's own frame (each one where
+    it has been moved to, the last on top), else -1."""
+    for i in range(_seg_count(s, e) - 1, -1, -1):
+        if any(_in_poly(poly, px, py) for poly in _seg_geom(s, e, i)[0]):
+            return i
+    return -1
+
+
+def _seg_center(s, e, i):
+    """A point inside segment `i` at home (own frame)."""
+    kind = _seg_kind(s, e)
+    if kind[0] == "SET":
+        return _set_cells(e, kind[1])[i][1]
+    x0, y0, x1, y1 = e.x, e.y, e.x + e.w, e.y + e.h
+    cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+    if kind[0] == "SIDES":
+        return {"R": ((cx + 2 * x1) / 3, cy), "L": ((cx + 2 * x0) / 3, cy),
+                "T": (cx, (cy + 2 * y1) / 3),
+                "B": (cx, (cy + 2 * y0) / 3)}[_TWO_SIDES[i]]
+    if kind[2]:
+        return (cx, y0 + e.h * (0.75 if i == 0 else 0.25))
+    return (x0 + e.w * (0.75 if i == 0 else 0.25), cy)
+
+
+def _seg_value(sc, s, e, i):
+    """The signed value segment `i` is showing: 0 at rest, else its side's
+    sign (a hat, a pair) or the axis value."""
+    kind = _seg_kind(s, e)
+    m = s.mappings.get(e.mapping)
+    if kind[0] == "SET":
+        return 1.0 if _rt["set_on"].get((sc.name, m.name), 0) == i + 1 else 0.0
+    if _axis_map(s, e.mapping) is not None:
+        if m.source == "ENCODER":
+            raw = _rt["raw"].get((sc.name, m.name)) or 0.0
+            vx = 0.0 if abs(raw) <= ACTIVE_MIN else raw
+        else:
+            vx = _state_of(sc, s, e.mapping)[0]
+        vy = 0.0
+        if kind[0] == "SIDES" and _axis_map(s, e.mapping_y) is not None:
+            vy = _state_of(sc, s, e.mapping_y)[0]
+        v = vx if i < 2 else vy
+        return v if (v > 0 if i % 2 == 0 else v < 0) else 0.0
+    two = _two_hats(s, e)
+    if two is not None:
+        tm = two[0] if i < 2 else two[1]
+        on = tm is not None and _hat_pressed(sc, tm)[i % 2]
+    else:
+        on = _hat_pressed(sc, m)[i]
+    return (1.0 if i % 2 == 0 else -1.0) if on else 0.0
+
+
+def _seg_active(sc, s, e, i):
+    return _seg_value(sc, s, e, i) != 0.0
+
+
+def _draw_seg_wires(sc, s, e, reg, k, scale):
+    """A wire from every moved segment back to where it sat."""
+    th = max(1.0, e.seg_wire_thickness * scale)
+    for i in range(_seg_count(s, e)):
+        dx, dy = _seg_off(e, i)
+        if math.hypot(dx, dy) < 1e-6:
+            continue
+        cx, cy = _seg_box(s, e, i)[:2]
+        on = e.use_seg_wire_active and _seg_active(sc, s, e, i)
+        col = e.seg_wire_active_color if on else e.seg_wire_color
+        _wire(reg(cx, cy), reg(cx + dx, cy + dy), th, (*tuple(col), 0.95 * k))
+
+
+def _draw_segments(sc, s, e, reg, k, inset=0.0):
+    """A hat, pair, two hats or axis with every segment as its own piece:
+    moved, reshaped and carrying its own picture."""
+    alpha = 1.0 if e.shape != "NONE" else 0.55
+    for i in range(_seg_count(s, e)):
+        polys, (ccx, ccy), (nw, nh) = _seg_geom(s, e, i, inset)
+        val = _seg_value(sc, s, e, i)
+        on = val != 0.0
+        sign = 1.0 if i % 2 == 0 else -1.0
+        fill, edge = _elem_colors(e, val if on else 0.0)
+        img = (vis_image(e.cells[i].image)
+               if i < len(e.cells) and e.cells[i].image else None)
+        if img is not None:
+            gpu.state.blend_set("ALPHA_PREMULT")
+            r = _fit_rect(ccx - nw * 0.45, ccy - nh * 0.45,
+                          ccx + nw * 0.45, ccy + nh * 0.45,
+                          img.size[0], img.size[1])
+            _image_quad(img, [reg(r[0], r[1]), reg(r[2], r[1]),
+                              reg(r[2], r[3]), reg(r[0], r[3])],
+                        (1.0 if on else 0.6) * k)
+            gpu.state.blend_set("ALPHA")
+            if on:
+                for poly in polys:
+                    _poly_border([reg(x, y) for x, y in poly], 1.5,
+                                 (*edge, k))
+            continue
+        shown = e.shape != "NONE" or _seg_look(e, i)[0] != "ORIGINAL"
+        for poly in polys:
+            pts = [reg(x, y) for x, y in poly]
+            if shown or on:
+                _fan(pts, (*fill, alpha * k))
+            if shown:
+                _poly_border(pts, 1.5, (*edge, k))
+        px, py = reg(ccx, ccy)
+        _text_mid(px, py, "+" if sign > 0 else "-", (0.95, 0.95, 0.6, k))
+
+
 def _hit_elem(s, uid, vx, vy, tol=4.0):
     """Index (in s.vis_elems) of the topmost element of tab `uid` under the
     view-space point, else -1. `tol` is how close a click must be to a line,
@@ -1041,6 +1278,9 @@ def _hit_elem(s, uid, vx, vy, tol=4.0):
                 return i
             continue
         px, py = _xf_inv(e, vx, vy)            # into the element's own frame
+        if e.kind == "INPUT" and _segs_on(s, e) and _seg_at(
+                s, e, px, py) >= 0:
+            return i                           # a segment moved away
         if e.kind == "BOX" and not e.use_fill:      # only its border counts
             if _box_border_hit(e, px, py, tol):
                 return i
@@ -1190,7 +1430,7 @@ def _hit_ui(width, height, s, mx, my):
 # ---- editing the lists --------------------------------------------------
 
 _ELEM_COPY = ("kind", "name", "text", "font_size", "align", "mapping",
-              "x", "y", "w", "h", "shape", "show_label", "x2", "y2", "bend",
+              "x", "y", "w", "h", "shape", "show_label", "fit_text", "x2", "y2", "bend",
               "use_outline",
               "thickness", "arrow", "shape_saved", "dash", "use_fill",
               "fill_opacity", "corner", "ellipse", "bank", "visible", "rot",
@@ -1198,12 +1438,15 @@ _ELEM_COPY = ("kind", "name", "text", "font_size", "align", "mapping",
               "mapping_y", "drag_mode", "drag_vertical", "drag_range",
               "drag_circular", "drag_return", "knob_sweep", "enc_tick_deg", "drag_range_y", "enc_limit",
               "enc_per_rev", "enc_ticks_rev", "middle_return", "hat_layout",
-              "source_eid", "wire_thickness", "show_divider", "grid_by",
+              "source_eid", "wire_thickness", "show_divider", "split_segs", "seg_active",
+              "seg_wire_thickness", "use_seg_wire_active", "use_wire_active", "grid_by",
               "grid_lines", "set_layout", "parent_eid")
 
 
 _COLOR_FIELDS = ("color", "color_rest", "color_neg", "color_max",
-                 "color_min", "text_color", "line_color", "fill_color", "wire_color")
+                 "color_min", "text_color", "line_color", "fill_color", "wire_color",
+                 "seg_wire_color", "seg_wire_active_color",
+                 "wire_active_color")
 _USE_FIELDS = ("use_pos", "use_rest", "use_neg", "use_max", "use_min")
 
 
@@ -1228,6 +1471,14 @@ def _copy_elem(src, dst, tab=None, dx=0.0, dy=0.0):
     dst.cells.clear()
     for c in src.cells:
         dst.cells.add().image = c.image
+    dst.seg_offs.clear()
+    for h in src.seg_offs:
+        n = dst.seg_offs.add()
+        n.u, n.v = h.u, h.v
+    dst.seg_data.clear()
+    for d in src.seg_data:
+        n = dst.seg_data.add()
+        n.shape, n.w, n.h = d.shape, d.w, d.h
     for name, cnt in (("handles", "curve_count"),
                       ("wire_handles", "wire_count")):
         pts = getattr(dst, name)
@@ -2153,6 +2404,7 @@ def _draw_elem(sc, s, e, v2d, selected, editing=False):
     scale = (x1 - x0) / e.w if e.w > 0 else 1.0
     dim = not in_bank
     k = _DIM if dim else 1.0
+    segs = e.kind == "INPUT" and _segs_on(s, e)
 
     def reg(px, py):
         return tuple(v2d.view_to_region(*_xf(e, px, py, m), clip=False))
@@ -2186,7 +2438,7 @@ def _draw_elem(sc, s, e, v2d, selected, editing=False):
                 _ellipse(hx, hy, 5.0, 5.0, (1.0, 1.0, 1.0, 1.0))
         return
     setm = _set_map(s, e)
-    if e.shape != "NONE" and setm is None:
+    if e.shape != "NONE" and setm is None and not segs:
         split = (_split_map(s, e) is not None
                  or (e.kind == "INPUT" and _axis_map(s, e.mapping) is not None))
         fill, edge = _elem_colors(e, 0.0 if split else v)
@@ -2237,14 +2489,19 @@ def _draw_elem(sc, s, e, v2d, selected, editing=False):
         _image_quad(img, [reg(r[0], r[1]), reg(r[2], r[1]),
                           reg(r[2], r[3]), reg(r[0], r[3])], a)
     gpu.state.blend_set("ALPHA")
+    if segs:
+        _draw_seg_wires(sc, s, e, reg, k, scale)
     if setm is not None:
-        _draw_set_cells(sc, e, setm, reg, k, 1.5 / scale if scale else 0.0)
+        _draw_set_cells(sc, e, setm, reg, k, 1.5 / scale if scale else 0.0,
+                        s if segs else None)
     am = _axis_map(s, e.mapping) if e.kind == "INPUT" else None
-    if am is not None:
-        _draw_axis_sides(sc, s, e, am, reg, k, 1.5 / scale if scale else 0.0)
     hm = _split_map(s, e)
     two = _two_hats(s, e)
-    if two is not None:
+    if segs and setm is None:
+        _draw_segments(sc, s, e, reg, k, 1.5 / scale if scale else 0.0)
+    elif am is not None:
+        _draw_axis_sides(sc, s, e, am, reg, k, 1.5 / scale if scale else 0.0)
+    elif two is not None:
         _draw_two_hats(sc, e, two[0], two[1], reg, k,
                        1.5 / scale if scale else 0.0)
     elif hm is not None:
@@ -2256,8 +2513,10 @@ def _draw_elem(sc, s, e, v2d, selected, editing=False):
         cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
         if not plain:
             cx, cy = reg(e.x + e.w * 0.5, e.y + e.h * 0.5)
-        _text_mid(cx, cy + (8.0 if e.show_value else 0.0), txt,
-                  (0.85, 0.85, 0.88, k))
+        fsz = (_fit_line(txt, x1 - x0, y1 - y0, 2 if e.show_value else 1)
+               if getattr(e, "fit_text", False) else _FONT)
+        _text_mid(cx, cy + ((fsz * 0.6) if e.show_value else 0.0), txt,
+                  (0.85, 0.85, 0.88, k), fsz)
         if editing:
             blf.size(0, _FONT)
             left = cx - blf.dimensions(0, txt)[0] * 0.5
@@ -2266,9 +2525,14 @@ def _draw_elem(sc, s, e, v2d, selected, editing=False):
     if e.kind == "INPUT" and e.show_value and found and setm is None:
         cx, cy = reg(e.x + e.w * 0.5, e.y + e.h * 0.5)
         lab = e.show_label and e.name
-        _text_mid(cx, cy - (8.0 if lab else 0.0),
-                  _value_str(e, _elem_value(sc, s, e)),
-                  (0.95, 0.95, 0.6, k))
+        vtxt = _value_str(e, _elem_value(sc, s, e))
+        vsz = (min(_fit_line(vtxt, x1 - x0, y1 - y0, 2 if lab else 1),
+                   _fit_line(e.name or "", x1 - x0, y1 - y0, 2))
+               if getattr(e, "fit_text", False) and lab
+               else _fit_line(vtxt, x1 - x0, y1 - y0, 1)
+               if getattr(e, "fit_text", False) else _FONT)
+        _text_mid(cx, cy - ((vsz * 0.6) if lab else 0.0), vtxt,
+                  (0.95, 0.95, 0.6, k), vsz)
     if not found and e.mapping:
         qx, qy = reg(e.x + e.w, e.y + e.h)
         _text_mid(qx - 8, qy - 8, "?", (1, 0.4, 0.3, 1))
@@ -2460,6 +2724,23 @@ def _draw_selection(selected, x0, y0, x1, y1):
         _quad(x1 - 8, y0 - 2, x1 + 4, y0 + 10, (1.0, 0.65, 0.2, 1.0))
 
 
+def _margin(w, h):
+    """The space kept free between fitted text and the edge of its box."""
+    return max(4.0, 0.08 * min(w, h))
+
+
+def _fit_line(txt, w, h, lines=1):
+    """The text size at which one line fits an element of w by h pixels
+    (sharing the height between `lines` lines), with a margin."""
+    mg = _margin(w, h)
+    aw, ah = w - 2 * mg, (h - 2 * mg) / max(1, lines)
+    if aw <= 0 or ah <= 0 or not txt:
+        return 6.0
+    blf.size(0, 10.0)
+    w10 = blf.dimensions(0, txt)[0] or 1.0
+    return max(6.0, min(ah / 1.2, 10.0 * aw / w10))
+
+
 def _draw_text_elem(e, x0, y0, x1, y1, edit=None, rot=0.0, shown=None):
     """A label or text block: wrapped to the box, from its top edge. While
     it is being edited (`edit`) the typed text and a caret are shown."""
@@ -2472,6 +2753,25 @@ def _draw_text_elem(e, x0, y0, x1, y1, edit=None, rot=0.0, shown=None):
 
     buf = edit["buf"] if edit else (_norm(e.text) if shown is None
                                      else shown)
+    if getattr(e, "fit_text", False):
+        # The biggest size at which the wrapped text fits inside a margin.
+        mg = _margin(x1 - x0, y1 - y0)
+        aw, ah = (x1 - x0) - 2 * mg, (y1 - y0) - 2 * mg
+        x0, x1, y1 = x0 + mg, x1 - mg, y1 - mg
+        lo, hi = 6.0, max(6.0, ah)
+        size = 6.0
+        if aw > 0 and ah > 0:
+            for _ in range(12):
+                mid = (lo + hi) * 0.5
+                size = mid
+                rg = _wrap_ranges(buf, aw, measure)
+                fits = (len(rg) * mid * 1.3 - 0.3 * mid <= ah
+                        and all(measure(buf[a:b]) <= aw for a, b in rg))
+                if fits:
+                    lo = mid
+                else:
+                    hi = mid
+            size = lo
     ranges = _wrap_ranges(buf, x1 - x0, measure)
     col = (*tuple(e.text_color), 1.0)
     ck, co = _caret_line(ranges, edit["cur"]) if edit else (-1, 0)
@@ -2613,7 +2913,12 @@ def _draw_view():
                             and _elem_visible(s, x)):
                         a, b = _centre_pos(src, v2d), _centre_pos(x, v2d)
                         th = max(1.0, x.wire_thickness * scale0)
-                        col = (*tuple(x.wire_color), 0.95)
+                        wc = x.wire_color
+                        if x.use_wire_active:
+                            sv, _ib, sfound = _elem_state(sc, s, src)
+                            if sfound and abs(sv) > ACTIVE_MIN:
+                                wc = x.wire_active_color
+                        col = (*tuple(wc), 0.95)
                         if len(x.wire_handles):
                             _strip(_strip_pts(_spline(
                                 [a] + _uv_points(a, b, x.wire_handles)
@@ -2652,6 +2957,9 @@ def _draw_view():
                   + ("Enter = new line, Ctrl+Enter finishes"
                      if _ed["multi"] else "Enter finishes"),
                   (1.0, 0.8, 0.4, 1.0))
+        if _place["what"]:
+            _text(10, 64, "Click to place %s  (right-click cancels)"
+                  % _place["label"], (0.5, 0.9, 0.6, 1.0))
         err = _rt.get("vis_err", "")
         if err:
             _text(10, 44, err, (1.0, 0.45, 0.35, 1.0))
@@ -2691,6 +2999,182 @@ def _view_centre(context):
 # --------------------------------------------------------------------------
 # Operators
 # --------------------------------------------------------------------------
+
+# ---- placing a mapping or a bank from the lists -------------------------
+
+_place = {"what": "", "idx": -1, "label": ""}
+
+
+def _place_label(s, what, idx):
+    """The name of a bank, command or viewport mapping, for its label."""
+    if what == "BANK":
+        from .common import _bank_name
+        return _bank_name(s, idx + 1)
+    if what == "COMMAND":
+        from .ui import _action_text
+        return _action_text(s, s.actions[idx])[0]
+    from .viewmaps import what_text
+    return what_text(s.viewmaps[idx])
+
+
+def _input_spec(s, what, idx):
+    """What a command or a viewport mapping is driven by: a Driver Mapping
+    name ("map", name), or an input ("in", source, device, index, device2,
+    index2). None when it has no input yet."""
+    if what == "COMMAND":
+        a = s.actions[idx]
+        if a.virtual:
+            return ("map", a.virtual) if s.mappings.get(a.virtual) else None
+        src = {"BUTTON": "BUTTON", "HAT_UP": "HAT_Y", "HAT_DOWN": "HAT_Y",
+               "HAT_LEFT": "HAT_X", "HAT_RIGHT": "HAT_X", "HAT_X": "HAT_X",
+               "HAT_Y": "HAT_Y", "BUTTON_PAIR": "BUTTON_PAIR"}.get(a.input)
+        if src is None or a.index < 1:
+            return None
+        return ("in", src, a.device, a.index, a.device2, a.index2)
+    v = s.viewmaps[idx]
+    if v.source == "MAPPING":
+        return ("map", v.mapping) if s.mappings.get(v.mapping) else None
+    if v.index < 1 or (v.source == "BUTTON_PAIR" and v.index2 < 1):
+        return None
+    return ("in", v.source, v.device, v.index, v.device2, v.index2)
+
+
+def _mapping_for_input(s, spec, label):
+    """The Driver Mapping that reads `spec`'s input: one that exists, else a
+    new one (an input element can only follow a Driver Mapping)."""
+    if spec[0] == "map":
+        return s.mappings.get(spec[1])
+    _t, src, dev, idx, dev2, idx2 = spec
+    for m in s.mappings:
+        if (getattr(m, "virtual", False) or m.adv_input or m.source != src
+                or m.device != dev or m.index != idx):
+            continue
+        if src == "BUTTON_PAIR" and (m.device2 != dev2 or m.index2 != idx2):
+            continue
+        return m
+    from .drivers import _new_mapping
+    keep = s.active_index
+    base, n, name = label or "Input", 1, label or "Input"
+    while s.mappings.get(name) is not None:
+        n += 1
+        name = "%s %d" % (base, n)
+    m = _new_mapping(s, name)
+    m.source = src
+    m.device, m.index = dev, idx
+    if src == "BUTTON_PAIR":
+        m.device2, m.index2 = dev2, idx2
+    s.active_index = keep
+    return m
+
+
+def _place_element(s, what, idx, centre):
+    """Add the element for a Driver Mapping, a command or a viewport mapping
+    (an input element that shows the input it uses), or a bank (a text label
+    with the bank's name), at `centre`. Returns "" or a message."""
+    uid = _tab_uid(s)
+    if uid == 0:
+        return "No tab selected"
+    if _tab_locked(s):
+        return _LOCKED
+    m = None
+    label = ""
+    if what == "MAPPING":
+        if not 0 <= idx < len(s.mappings):
+            return "That mapping is gone"
+        m = s.mappings[idx]
+        label = m.name
+    elif what in ("COMMAND", "VIEWMAP"):
+        try:
+            label = _place_label(s, what, idx)
+            spec = _input_spec(s, what, idx)
+        except (IndexError, KeyError):
+            return "That entry is gone"
+        if spec is None:
+            return "%s has no input yet" % label
+        m = _mapping_for_input(s, spec, label)
+        if m is None:
+            return "No input to follow"
+    if m is not None:
+        e = s.vis_elems.add()
+        e.tab = uid
+        _apply_defaults(e)
+        e.mapping = m.name
+        _start_drag_mode(e, m)
+        e.name = label
+        e.bank = m.bank
+    else:
+        e = s.vis_elems.add()
+        e.kind, e.tab, e.shape, e.show_label = "TEXT", uid, "NONE", False
+        e.w, e.h = 140.0, 30.0
+        e.use_fill = e.use_outline = True
+        e.fill_opacity = 1.0
+        e.text = e.name = _place_label(s, what, idx)
+    e.x = _snap(centre[0] - e.w * 0.5, s.vis_snap)
+    e.y = _snap(centre[1] - e.h * 0.5, s.vis_snap)
+    s.vis_active_elem = len(s.vis_elems) - 1
+    return ""
+
+
+def _view_areas():
+    """Every controller view area in every window."""
+    found = []
+    try:
+        for w in bpy.context.window_manager.windows:
+            for a in w.screen.areas:
+                sp = a.spaces.active
+                if a.type == "NODE_EDITOR" and getattr(sp, "tree_type",
+                                                       "") == TREE_ID:
+                    found.append(a)
+    except Exception:  # noqa: BLE001
+        pass
+    return found
+
+
+def _place_redraw():
+    for a in _view_areas():
+        a.tag_redraw()
+
+
+class JOYDRIVER_OT_vis_place(Operator):
+    bl_idname = "joydriver.vis_place"
+    bl_label = "Place on Layout"
+    bl_description = ("Pick this up, then click in the controller view to "
+                      "drop it there as an element (a command or viewport mapping "
+                      "shows the input it uses; a bank becomes a text label). The list "
+                      "entry stays. "
+                      "Click again, or right-click in the view, to cancel")
+
+    what: EnumProperty(items=[("MAPPING", "Mapping", ""),
+                              ("BANK", "Bank", ""),
+                              ("COMMAND", "Command", ""),
+                              ("VIEWMAP", "Viewport Mapping", "")],
+                       options={"HIDDEN", "SKIP_SAVE"})
+    index: IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        if _place["what"] == self.what and _place["idx"] == self.index:
+            _place.update(what="", idx=-1, label="")
+            _place_redraw()
+            return {"FINISHED"}
+        if not _view_areas():
+            self.report({"WARNING"}, "Open the Controller View first")
+            return {"CANCELLED"}
+        s = _cfg(context.scene)
+        if self.what == "MAPPING":
+            if not 0 <= self.index < len(s.mappings):
+                return {"CANCELLED"}
+            label = s.mappings[self.index].name
+        else:
+            try:
+                label = _place_label(s, self.what, self.index)
+            except (IndexError, KeyError):
+                return {"CANCELLED"}
+        _place.update(what=self.what, idx=self.index, label=label)
+        _place_redraw()
+        self.report({"INFO"}, "Click in the controller view to place %s"
+                    % label)
+        return {"FINISHED"}
+
 
 class JOYDRIVER_OT_view_open(Operator):
     bl_idname = "joydriver.view_open"
@@ -2769,7 +3253,7 @@ class JOYDRIVER_OT_vis_item(Operator):
 
 class JOYDRIVER_OT_vis_add_all(Operator):
     bl_idname = "joydriver.vis_add_all"
-    bl_label = "Add Element per Mapping"
+    bl_label = "Add Element per Driver Mapping"
     bl_description = ("Add an element for every mapping that has none in "
                       "this tab (only those of the tab's controller and "
                       "bank, when it has them)")
@@ -2826,6 +3310,32 @@ class JOYDRIVER_OT_vis_unlink(Operator):
     def execute(self, context):
         s = _cfg(context.scene)
         s.vis_elems[s.vis_active_elem].source_eid = 0
+        vis_dirty()
+        return {"FINISHED"}
+
+
+class JOYDRIVER_OT_vis_seg_reset(Operator):
+    bl_idname = "joydriver.vis_seg_reset"
+    bl_label = "Put Segments Back"
+    bl_description = ("Move every segment back to its original spot, shape "
+                      "and size (pictures stay)")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        s = _cfg(context.scene)
+        i = s.vis_active_elem
+        return 0 <= i < len(s.vis_elems) and (
+            len(s.vis_elems[i].seg_offs) > 0
+            or any(d.shape != "ORIGINAL" or d.w or d.h
+                   for d in s.vis_elems[i].seg_data))
+
+    def execute(self, context):
+        s = _cfg(context.scene)
+        e = s.vis_elems[s.vis_active_elem]
+        e.seg_offs.clear()
+        for d in e.seg_data:
+            d.shape, d.w, d.h = "ORIGINAL", 0.0, 0.0
         vis_dirty()
         return {"FINISHED"}
 
@@ -3124,13 +3634,22 @@ def _drop_on_elem(s, paths, x, y):
     setm = _set_map(s, e)
     if setm is not None:
         px, py = _xf_inv(e, x, y)
-        k = _set_cell_at(e, len(setm.bset), px, py)
+        k = (_seg_at(s, e, px, py) if _segs_on(s, e)
+             else _set_cell_at(e, len(setm.bset), px, py))
         if k >= 0:
             while len(e.cells) < len(setm.bset):
                 e.cells.add()
             for j, p in enumerate(paths):
                 if k + j < len(e.cells):
                     e.cells[k + j].image = p
+            return ""
+    if setm is None and e.kind == "INPUT" and _segs_on(s, e):
+        px, py = _xf_inv(e, x, y)
+        k = _seg_at(s, e, px, py)
+        if k >= 0 and paths:                # a picture for that segment
+            while len(e.cells) <= k:
+                e.cells.add()
+            e.cells[k].image = paths[0]
             return ""
     for p in paths:
         ly = e.layers.add()
@@ -3543,7 +4062,7 @@ class JOYDRIVER_OT_bank_edit(Operator):
             self.layout.prop(self, "name", placeholder="Bank %d" % self.bank)
         self.layout.prop(self, "label",
                          placeholder="Same as the name" if self.bank
-                         else "All")
+                         else "Bank 0")
         self.layout.prop(self, "icon")
         if self.bank:
             self.layout.prop(self, "color")
@@ -3566,7 +4085,7 @@ _dialog_bank_cache = []
 def _dialog_bank_items(self, context):
     """Bank choices for the tab dialog: All, then every bank by name."""
     s = _cfg(context.scene)
-    items = [("0", "All", "Not tied to a bank")]
+    items = [("0", "Bank 0", "Not tied to a bank")]
     for n in range(1, max(s.bank_count, 1) + 1):
         items.append((str(n), _bank_name(s, n), "Tied to this bank"))
     _dialog_bank_cache[:] = items
@@ -3805,7 +4324,7 @@ def _set_cell_at(e, n, px, py):
     return best
 
 
-def _draw_set_cells(sc, e, m, reg, k, inset=0.0):
+def _draw_set_cells(sc, e, m, reg, k, inset=0.0, segs=None):
     """The buttons of a Button Set: a picture where one is chosen, else a
     box (or circle or wedge), lit when the button is the chosen one."""
     n = len(m.bset)
@@ -3814,6 +4333,15 @@ def _draw_set_cells(sc, e, m, reg, k, inset=0.0):
     on = _rt["set_on"].get((sc.name, m.name), 0)
     for i, (outline, (cx, cy), (hx, hy), _circle) in enumerate(
             _set_cells(e, n)):
+        if segs is not None:                # moved, resized, reshaped
+            polys, (cx, cy), (gw, gh) = _seg_geom(segs, e, i)
+            outline = polys[0]
+            if _seg_look(e, i)[0] == "ORIGINAL":
+                bw, bh = _seg_box(segs, e, i)[2:]
+                hx, hy = (hx * gw / bw if bw > 1e-9 else hx,
+                          hy * gh / bh if bh > 1e-9 else hy)
+            else:
+                hx, hy = gw * 0.45, gh * 0.45
         lit = i + 1 == on
         fill, edge = _elem_colors(e, 1.0 if lit else 0.0)
         pts = [reg(x, y) for x, y in outline]
@@ -3903,6 +4431,11 @@ def _press_target(s, e, px=None, py=None):
     m = s.mappings.get(e.mapping)
     if m is None:
         return None
+    if px is not None and _segs_on(s, e):
+        i = _seg_at(s, e, px, py)
+        if i < 0:
+            return None
+        px, py = _seg_center(s, e, i)       # then as if it sat at home
     if m.source == "BUTTON_SET":
         n = len(m.bset)
         c = 0 if px is None else _set_cell_at(e, n, px, py)
@@ -3923,6 +4456,8 @@ def _press_target(s, e, px=None, py=None):
     if virt:
         if m.source == "WAVE":
             return None if m.wave_gate == "ALWAYS" else ("MAP", m.name)
+        if m.source == "ANIM":
+            return None if m.anim_gate == "ALWAYS" else ("MAP", m.name)
         return ("MAP", m.name)
     if m.source == "BUTTON" and m.index >= 1:
         return ("BTN", (m.device, m.index))
@@ -4053,8 +4588,8 @@ def _update_live_poses(sc, s):
         pose = None
         if mode == "LINEAR" and m.source == "AXIS":
             v = _state_of(sc, s, e.mapping)[0]
-            pose = ((0.0, v * R, 0.0) if getattr(e, "drag_vertical", False)
-                    else (v * R, 0.0, 0.0))
+            ux, uy = _slide_dir(e)
+            pose = (v * R * ux, v * R * uy, 0.0)
         elif mode == "STICK" and m.source == "AXIS":
             vx = _state_of(sc, s, e.mapping)[0]
             my = _axis_map(s, e.mapping_y)
@@ -4301,6 +4836,14 @@ def _enc_step_deg(e):
     return max(1.0, float(getattr(e, "enc_tick_deg", 15.0)))
 
 
+def _slide_dir(e):
+    """The unit direction a Linear slider moves in: along its own axis,
+    turned with the element (horizontal unless Vertical is set)."""
+    r = math.radians(getattr(e, "rot", 0.0))
+    c, sn = math.cos(r), math.sin(r)
+    return (-sn, c) if getattr(e, "drag_vertical", False) else (c, sn)
+
+
 def _drag_move(e, d, vx, vy):
     """Move the dragged icon to the pointer at (vx, vy) and set the axis
     values."""
@@ -4318,11 +4861,11 @@ def _drag_move(e, d, vx, vy):
     if mode in ("LINEAR", "STICK"):
         dx = pose0[0] + (vx - d["start"][0])
         dy = pose0[1] + (vy - d["start"][1])
+        slide = 0.0
         if mode == "LINEAR":
-            if getattr(e, "drag_vertical", False):
-                dx, dy = 0.0, max(-R, min(R, dy))
-            else:
-                dx, dy = max(-R, min(R, dx)), 0.0
+            ux, uy = _slide_dir(e)
+            slide = max(-R, min(R, dx * ux + dy * uy))   # along its axis
+            dx, dy = slide * ux, slide * uy
         elif getattr(e, "drag_circular", True):
             dist = math.hypot(dx / R, dy / RY)          # an ellipse
             if dist > 1.0:
@@ -4330,8 +4873,7 @@ def _drag_move(e, d, vx, vy):
         else:
             dx, dy = max(-R, min(R, dx)), max(-RY, min(RY, dy))
         _rt["virt_pose"][(scope, e.mapping)] = (dx, dy, 0.0)
-        val = dx / R if (mode == "STICK" or not getattr(
-            e, "drag_vertical", False)) else dy / R
+        val = slide / R if mode == "LINEAR" else dx / R
         _rt["virt_axis"][mkey] = -val if d["inv"] else val
         if ykey is not None:
             _rt["virt_axis"][ykey] = -dy / RY if d["inv_y"] else dy / RY
@@ -4465,6 +5007,15 @@ class JOYDRIVER_OT_view_press(Operator):
         s = sc.joydriver
         region = context.region
         mx, my = event.mouse_region_x, event.mouse_region_y
+        if _place["what"]:
+            msg = _place_element(s, _place["what"], _place["idx"],
+                                 tuple(region.view2d.region_to_view(mx, my)))
+            if msg:
+                self.report({"WARNING"}, msg)
+            _place.update(what="", idx=-1, label="")
+            vis_dirty()
+            context.area.tag_redraw()
+            return {"FINISHED"}
         what, n = _hit_ui(region.width, region.height, s, mx, my)
         if what == "TAB":
             s.vis_active_tab = n
@@ -4592,7 +5143,21 @@ class JOYDRIVER_OT_view_press(Operator):
                 return {"PASS_THROUGH"}
             s.vis_active_elem = i
             px, py = _xf_inv(s.vis_elems[i], *v2d.region_to_view(mx, my))
-            tm = _tr_map(s, s.vis_elems[i])
+            if (event.ctrl and not locked
+                    and not _elem_locked(s, s.vis_elems[i])
+                    and s.vis_elems[i].kind == "INPUT"
+                    and _segs_on(s, s.vis_elems[i])):
+                sg = _seg_at(s, s.vis_elems[i], px, py)
+                if sg >= 0:         # Ctrl+drag moves a segment, with Shift
+                    ei = s.vis_elems[i]         # it resizes it
+                    self._mode = "SEGSIZE" if event.shift else "SEG"
+                    self._idx = i
+                    self._seg = sg
+                    ei.seg_active = sg
+                    self._seg_orig = _seg_off(ei, sg)
+                    self._seg_look0 = _seg_look(ei, sg)
+            tm = (None if self._mode in ("SEG", "SEGSIZE")
+                  else _tr_map(s, s.vis_elems[i]))
             if tm is not None and (locked or event.alt
                                    or _elem_locked(s, s.vis_elems[i])):
                 self._mode = "DRAG"
@@ -4603,7 +5168,8 @@ class JOYDRIVER_OT_view_press(Operator):
                 context.window_manager.modal_handler_add(self)
                 context.area.tag_redraw()
                 return {"RUNNING_MODAL"}
-            dinfo = _drag_info(s, s.vis_elems[i])
+            dinfo = (None if self._mode in ("SEG", "SEGSIZE")
+                     else _drag_info(s, s.vis_elems[i]))
             if dinfo is not None and (locked or event.alt
                                       or _elem_locked(s, s.vis_elems[i])):
                 self._mode = "DRAG"
@@ -4615,7 +5181,8 @@ class JOYDRIVER_OT_view_press(Operator):
                 context.window_manager.modal_handler_add(self)
                 context.area.tag_redraw()
                 return {"RUNNING_MODAL"}
-            tgt = _press_target(s, s.vis_elems[i], px, py)
+            tgt = (None if self._mode in ("SEG", "SEGSIZE")
+                   else _press_target(s, s.vis_elems[i], px, py))
             if tgt is not None and (locked or event.alt
                                     or _elem_locked(s, s.vis_elems[i])):
                 # a locked layout (or Alt+click) works as the controller:
@@ -4630,10 +5197,12 @@ class JOYDRIVER_OT_view_press(Operator):
             if locked or _elem_locked(s, s.vis_elems[i]):   # select only
                 context.area.tag_redraw()
                 return {"FINISHED"}
-            self._mode = "MOVE"
+            if self._mode not in ("SEG", "SEGSIZE"):
+                self._mode = "MOVE"
             self._idx = i
         e = s.vis_elems[self._idx]
         self._start = tuple(v2d.region_to_view(mx, my))
+        self._start_e = _xf_inv(e, *self._start)
         self._orig = (e.x, e.y, e.w, e.h, e.x2, e.y2, e.bend)
         self._orig_t = (e.rot, e.shear)
         self._start_l = _to_local(e, *self._start)
@@ -4698,6 +5267,11 @@ class JOYDRIVER_OT_view_press(Operator):
         if self._mode == "LINK":
             return self._link_modal(context, event, s, e)
         if event.type in {"ESC", "RIGHTMOUSE"}:
+            if self._mode in ("SEG", "SEGSIZE"):
+                _seg_set_off(e, self._seg, *self._seg_orig)
+                if len(e.seg_data) > self._seg:
+                    d_ = e.seg_data[self._seg]
+                    d_.shape, d_.w, d_.h = self._seg_look0
             e.x, e.y, e.w, e.h, e.x2, e.y2, e.bend = self._orig
             e.rot, e.shear = self._orig_t
             for i, ox_, oy_, ox2_, oy2_ in self._orig_d:
@@ -4731,6 +5305,26 @@ class JOYDRIVER_OT_view_press(Operator):
                         o = s.vis_elems[i]
                         o.x, o.y = ox_ + (e.x - ox), oy_ + (e.y - oy)
                         o.x2, o.y2 = ox2_ + (e.x - ox), oy2_ + (e.y - oy)
+            elif self._mode == "SEG":
+                lx, ly = _xf_inv(e, wx, wy)
+                _seg_set_off(
+                    e, self._seg,
+                    _snap(self._seg_orig[0] + lx - self._start_e[0], step),
+                    _snap(self._seg_orig[1] + ly - self._start_e[1], step))
+            elif self._mode == "SEGSIZE":
+                lx, ly = _xf_inv(e, wx, wy)
+                _g, (ccx, ccy), (gw, gh) = _seg_geom(s, e, self._seg)
+                if not hasattr(self, "_size0"):
+                    self._size0 = (gw, gh, ccx, ccy)
+                w0, h0, c0x, c0y = self._size0
+                sgx = 1.0 if self._start_e[0] >= c0x else -1.0
+                sgy = 1.0 if self._start_e[1] >= c0y else -1.0
+                _seg_set_size(
+                    e, self._seg,
+                    max(4.0, _snap(w0 + 2 * sgx * (lx - self._start_e[0]),
+                                   step)),
+                    max(4.0, _snap(h0 + 2 * sgy * (ly - self._start_e[1]),
+                                   step)))
             elif self._mode == "H_START":
                 e.x, e.y = _snap(vx, step), _snap(vy, step)
             elif self._mode == "H_END":
@@ -4797,6 +5391,10 @@ class JOYDRIVER_OT_view_rmb(Operator):
     def invoke(self, context, event):
         s = _cfg(context.scene)
         r = context.region
+        if _place["what"]:
+            _place.update(what="", idx=-1, label="")
+            context.area.tag_redraw()
+            return {"FINISHED"}
         what, n = _hit_ui(r.width, r.height, s, event.mouse_region_x,
                           event.mouse_region_y)
         if what == "TAB":
@@ -4850,7 +5448,7 @@ class JOYDRIVER_UL_velems(UIList):
         row.prop(item, "name", text="", emboss=False)
         col = row.row(align=True)
         col.scale_x = 0.55
-        col.label(text="All" if not item.bank else str(item.bank))
+        col.label(text="0" if not item.bank else str(item.bank))
         row.label(text=item.mapping if item.kind == "INPUT"
                   or (item.kind == "IMAGE" and item.mapping)
                   else item.kind.title())
@@ -5057,8 +5655,8 @@ def _draw_appearance(layout, s):
     col.prop(s, "vis_bank_font")
     box = col.box()
     if s.active_bank == 0:
-        box.label(text="Selected bank: All")
-        box.prop(s, "bank_all_label", placeholder="All")
+        box.label(text="Selected bank: Bank 0")
+        box.prop(s, "bank_all_label", placeholder="Bank 0")
         box.prop(s, "bank_all_icon")
     else:
         n = min(max(1, s.bank_list_index + 1), max(1, s.bank_count))
@@ -5118,13 +5716,20 @@ def _draw_text_box_style(col, e):
 
 
 def _draw_transform(col, e):
-    """Rotation, shear and flips of an element."""
-    box = col.box()
-    box.label(text="Transform")
-    box.prop(e, "rot")
+    """Position, size, rotation, shear and flips of an element, in a
+    section that folds away."""
+    header, body = col.panel("joydriver_vis_transform", default_closed=False)
+    header.label(text="Transform")
+    if body is None:
+        return
+    body.prop(e, "x")
+    body.prop(e, "y")
+    body.prop(e, "w")
+    body.prop(e, "h")
+    body.prop(e, "rot")
     if e.kind not in _TEXTY:
-        box.prop(e, "shear")
-        row = box.row(align=True)
+        body.prop(e, "shear")
+        row = body.row(align=True)
         row.prop(e, "flip_x", toggle=True, icon="MOD_MIRROR")
         row.prop(e, "flip_y", toggle=True, icon="MOD_MIRROR")
 
@@ -5212,10 +5817,6 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
             sub.active = not e.ellipse
             sub.prop(e, "corner")
             col.separator()
-            col.prop(e, "x")
-            col.prop(e, "y")
-            col.prop(e, "w")
-            col.prop(e, "h")
             _draw_transform(col, e)
             return
         if e.kind == "VALUE":
@@ -5230,35 +5831,55 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
             else:
                 col.label(text="Drag from the dot of an input element "
                                "to this text's dot", icon="UNLINKED")
-                col.prop_search(e, "mapping", s, "mappings", text="Mapping")
+                col.prop_search(e, "mapping", s, "mappings", text="Driver Mapping")
             col.prop(e, "value_digits")
-            col.prop(e, "font_size")
+            col.prop(e, "fit_text")
+            r_ = col.row()
+            r_.active = not e.fit_text
+            r_.prop(e, "font_size")
             col.prop(e, "align")
             col.prop(e, "text_color")
             _draw_text_box_style(col, e)
             col.prop(e, "wire_color")
             col.prop(e, "wire_thickness")
+            col.prop(e, "use_wire_active")
+            r_ = col.row()
+            r_.active = e.use_wire_active
+            r_.prop(e, "wire_active_color")
             col.prop(e, "wire_count")
             col.separator()
-            col.prop(e, "x")
-            col.prop(e, "y")
-            col.prop(e, "w")
-            col.prop(e, "h")
             _draw_transform(col, e)
             return
         if e.kind == "TEXT":
             col.prop(e, "text")
-            col.prop(e, "font_size")
+            col.prop(e, "fit_text")
+            r_ = col.row()
+            r_.active = not e.fit_text
+            r_.prop(e, "font_size")
             col.prop(e, "align")
             col.prop(e, "text_color")
             _draw_text_box_style(col, e)
             col.separator()
-            col.prop(e, "x")
-            col.prop(e, "y")
-            col.prop(e, "w")
-            col.prop(e, "h")
             _draw_transform(col, e)
             return
+        def common():
+            """Label, Show Value and Shape: the same lines for every kind
+            of input element, right below its input."""
+            row = col.row(align=True)
+            row.prop(e, "name")
+            row.prop(e, "show_label", text="", icon="HIDE_OFF")
+            row.prop(e, "fit_text", text="", icon="FULLSCREEN_ENTER")
+            col.prop(e, "show_value")
+            if e.show_value:
+                col.prop(e, "value_digits")
+            if any(vis_image(ly.image) is not None
+                   for ly in e.layers if ly.image):
+                row = col.row()
+                row.enabled = False
+                row.prop(e, "shape")
+            else:
+                col.prop(e, "shape")
+
         if e.kind == "INPUT":
             vax = _axis_map(s, e.mapping) is not None   # a draggable axis
 
@@ -5276,33 +5897,31 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
                 if mode == "STICK":
                     axis_row("X Axis", "mapping", "drag_range")
                     axis_row("Y Axis", "mapping_y", "drag_range_y")
-                    col.prop(e, "drag_circular")
                 else:
                     axis_row("Axis", "mapping",
                              "drag_range" if mode == "LINEAR" else "")
-                    if mode == "LINEAR":
-                        col.prop(e, "drag_vertical")
-                    elif mode == "KNOB":
+                common()
+                if mode == "STICK":
+                    col.prop(e, "drag_circular")
+                elif mode == "LINEAR":
+                    col.prop(e, "drag_vertical")
+                elif mode == "KNOB":
+                    col.prop(e, "knob_sweep")
+                else:
+                    col.prop(e, "enc_limit")
+                    if e.enc_limit:
                         col.prop(e, "knob_sweep")
-                    else:
-                        col.prop(e, "enc_limit")
-                        if e.enc_limit:
-                            col.prop(e, "knob_sweep")
-                        col.prop(e, "enc_per_rev")
-                        col.prop(e, "enc_ticks_rev" if e.enc_per_rev
-                                 else "enc_tick_deg")
+                    col.prop(e, "enc_per_rev")
+                    col.prop(e, "enc_ticks_rev" if e.enc_per_rev
+                             else "enc_tick_deg")
                 col.prop(e, "drag_return")
             elif _set_map(s, e) is not None:
                 col.prop_search(e, "mapping", s, "mappings")
+                common()
                 col.prop(e, "set_layout")
                 if e.set_layout == "GRID":
                     col.prop(e, "grid_by")
                     col.prop(e, "grid_lines")
-                pb = col.box().column(align=True)
-                pb.label(text="Button pictures (none: a plain button)")
-                setm = _set_map(s, e)
-                for k in range(min(len(setm.bset), len(e.cells))):
-                    pb.prop(e.cells[k], "image", text="%d" % (k + 1))
             elif _split_map(s, e) is not None:
                 col.prop(e, "hat_layout")
                 if e.hat_layout == "TWO":
@@ -5310,25 +5929,53 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
                     axis_row("Y Hat", "mapping_y", "")
                 else:
                     col.prop_search(e, "mapping", s, "mappings")
+                common()
             else:
                 col.prop_search(e, "mapping", s, "mappings")
+                common()
             if _return_ok(s, e):
                 col.prop(e, "middle_return")
-            tx = bpy.data.texts.get(_CARRIER_NAME)
-            if e.mapping and tx is not None and e.mapping in tx:
-                row = col.row()
-                row.prop(tx, '["%s"]' % e.mapping, text="Driver Value")
             if _split_map(s, e) is not None and e.hat_layout != "TWO":
                 col.prop(e, "split_vertical")
             if vax or _split_map(s, e) is not None:
                 col.prop(e, "show_divider")
-        col.prop(e, "name")
-        if e.kind == "INPUT" and any(vis_image(ly.image) is not None
-                                     for ly in e.layers if ly.image):
-            row = col.row()
-            row.enabled = False
-            row.prop(e, "shape")
+            if _seg_count(s, e) > 0:
+                col.prop(e, "split_segs")
+                if e.split_segs:
+                    sb = col.box().column(align=True)
+                    sb.label(text="Ctrl+drag: move a segment", icon="INFO")
+                    sb.label(text="Ctrl+Shift+drag: resize it", icon="INFO")
+                    n_ = _seg_count(s, e)
+                    sb.prop(e, "seg_active")
+                    a_ = e.seg_active
+                    if a_ < n_ and a_ < len(e.seg_data):
+                        d_ = e.seg_data[a_]
+                        sb.label(text="Segment %d of %d" % (a_ + 1, n_))
+                        sb.prop(d_, "shape")
+                        sb.prop(d_, "w")
+                        sb.prop(d_, "h")
+                        if a_ < len(e.cells):
+                            sb.prop(e.cells[a_], "image", text="Picture")
+                    sb.separator()
+                    sb.prop(e, "seg_wire_color")
+                    sb.prop(e, "seg_wire_thickness")
+                    sb.prop(e, "use_seg_wire_active")
+                    r_ = sb.row()
+                    r_.active = e.use_seg_wire_active
+                    r_.prop(e, "seg_wire_active_color")
+                    sb.operator("joydriver.vis_seg_reset", icon="LOOP_BACK")
+            if _set_map(s, e) is not None:
+                pb = col.box().column(align=True)
+                pb.label(text="Button pictures (none: a plain button)")
+                setm = _set_map(s, e)
+                for k in range(min(len(setm.bset), len(e.cells))):
+                    pb.prop(e.cells[k], "image", text="%d" % (k + 1))
+            tx = bpy.data.texts.get(_CARRIER_NAME)
+            if e.mapping and tx is not None and e.mapping in tx:
+                row = col.row()
+                row.prop(tx, '["%s"]' % e.mapping, text="Driver Value")
         else:
+            col.prop(e, "name")
             col.prop(e, "shape")
         if e.kind == "IMAGE":
             src = _src_elem(s, e)
@@ -5341,30 +5988,20 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
                 col.label(text="Drag from the dot of an input element "
                                "to this image's dot", icon="UNLINKED")
             col.separator()
-            col.prop(e, "x")
-            col.prop(e, "y")
-            col.prop(e, "w")
-            col.prop(e, "h")
             _draw_transform(col, e)
             return
-        box = col.box()
-        box.label(text="Colors (tick a slot to use its own color)")
-        c = box.column(align=True)
-        for use, color, text in (("use_rest", "color_rest", "Rest"),
-                                 ("use_pos", "color", "Positive"),
-                                 ("use_neg", "color_neg", "Negative"),
-                                 ("use_max", "color_max", "Maximum"),
-                                 ("use_min", "color_min", "Minimum")):
-            _color_row(c, e, use, color, text)
-        col.prop(e, "show_label")
-        col.prop(e, "show_value")
-        if e.show_value:
-            col.prop(e, "value_digits")
+        header, body = col.panel("joydriver_vis_colors", default_closed=False)
+        header.label(text="Colors")
+        if body is not None:
+            body.label(text="Tick a slot to use its own color")
+            c = body.column(align=True)
+            for use, color, text in (("use_rest", "color_rest", "Rest"),
+                                     ("use_pos", "color", "Positive"),
+                                     ("use_neg", "color_neg", "Negative"),
+                                     ("use_max", "color_max", "Maximum"),
+                                     ("use_min", "color_min", "Minimum")):
+                _color_row(c, e, use, color, text)
         col.separator()
-        col.prop(e, "x")
-        col.prop(e, "y")
-        col.prop(e, "w")
-        col.prop(e, "h")
         _draw_transform(col, e)
 
 
@@ -5522,6 +6159,7 @@ def _visual_tick(live):
 _visual_classes = (
     JOYDRIVER_VisualTree,
     JOYDRIVER_OT_view_open,
+    JOYDRIVER_OT_vis_place,
     JOYDRIVER_OT_vis_item,
     JOYDRIVER_OT_vis_add_all,
     JOYDRIVER_OT_vis_layer_show,
@@ -5531,6 +6169,7 @@ _visual_classes = (
     JOYDRIVER_OT_vis_add_text,
     JOYDRIVER_OT_vis_add_image,
     JOYDRIVER_OT_vis_unlink,
+    JOYDRIVER_OT_vis_seg_reset,
     JOYDRIVER_OT_view_hover,
     *_DROP_CLASSES,
     JOYDRIVER_OT_vis_add_line,
@@ -5575,11 +6214,17 @@ def register_visual():
                     ("joydriver.view_hover", "MOUSEMOVE", "ANY"),
                     ("joydriver.view_press", "LEFTMOUSE", "PRESS"),
                     ("joydriver.view_press_alt", "LEFTMOUSE", "PRESS"),
+                    ("joydriver.view_press_ctrl", "LEFTMOUSE", "PRESS"),
+                    ("joydriver.view_press_cs", "LEFTMOUSE", "PRESS"),
                     ("joydriver.view_edit_text", "LEFTMOUSE", "DOUBLE_CLICK"),
                     ("joydriver.view_rmb", "RIGHTMOUSE", "PRESS")):
                 alt = idname.endswith("_alt")
-                kmi = km.keymap_items.new(idname.replace("_alt", ""), key,
-                                          value, alt=alt)
+                cs = idname.endswith("_cs")
+                ctrl = idname.endswith("_ctrl") or cs
+                kmi = km.keymap_items.new(
+                    idname.replace("_alt", "").replace("_ctrl", "")
+                    .replace("_cs", ""), key,
+                    value, alt=alt, ctrl=ctrl, shift=cs)
                 _keymaps.append((km, kmi))
             # The middle button is the pan button of the generic View2D map,
             # which Blender checks before the Node Editor map. Our keys go

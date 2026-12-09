@@ -1,10 +1,10 @@
 schema_version = "1.0.0"
 
-id = "blendjoyexp"
-version = "0.12.48"
-name = "BlendJoy Experimental"
-tagline = "BlendJoy with a configuration of its own for each collection (experimental)"
-maintainer = "MeanGreanHare"
+id = "blendjoy"
+version = "0.18.0"
+name = "BlendJoy"
+tagline = "Map controllers and MIDI devices to drivers, with a visual controller view"
+maintainer = "Your Name <you@example.com>"
 type = "add-on"
 
 blender_version_min = "5.0.0"

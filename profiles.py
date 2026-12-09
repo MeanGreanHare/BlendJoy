@@ -20,7 +20,11 @@ from .drivers import _new_mapping
 _ACTION_FIELDS = ("kind", "input", "alias", "index", "frames", "advance", "repeat",
                   "mute_target", "mute_bank", "mute_mapping",
                   "rec_enabled", "long_time", "rec_min_change",
-                  "rec_interval")
+                  "rec_interval", "virtual", "virtual_cell", "scrub_mapping",
+                  "scrub_frames", "scrub_speed", "scrub_wrap", "camera_mode",
+                  "camera_object", "camera_select", "camera_view",
+                  "camera_marker", "jump_name", "jump_timecode", "jump_reverse",
+                  "jump_wrap", "banks_off", "device2", "index2")
 
 # adv_input .. combine come right after "index" so their update callbacks
 # settle before the saved output range is applied.
@@ -31,7 +35,10 @@ _PROFILE_FIELDS = ("name", "icon_path", "source", "index", "adv_input", "src2", 
                    "transition", "rise_time", "fall_time", "ramp_curve",
                    "wave_shape", "wave_freq", "wave_amp", "wave_phase",
                    "wave_duty", "wave_gate", "wave_stop", "wave_freq_src",
-                   "wave_amp_src", "set_mode")
+                   "wave_amp_src", "set_mode",
+                   "anim_gate", "anim_loop", "anim_stop", "anim_end",
+                   "anim_speed", "anim_speed_src", "anim_custom_range",
+                   "anim_start", "anim_end_frame", "anim_slot")
 
 
 # The settings of one input (a Multi-Source mapping stores two of these).
@@ -97,6 +104,8 @@ def _belongs_to(m, idx):
                    for t in _TAGS)
     if m.source == "WAVE":
         return m.wave_gate != "ALWAYS" and m.device == idx
+    if m.source == "ANIM":
+        return m.anim_gate != "ALWAYS" and m.device == idx
     if m.source in ("BUTTON_PAIR", "ENCODER"):
         return idx in (m.device, m.device2)
     if m.source == "BUTTON_SET":
@@ -413,8 +422,10 @@ def _build_profile(s, idx, label):
                  "alias": sw.alias, "virtual": sw.virtual,
                  "virtual_cell": sw.virtual_cell}
                 for sw in s.bank_switches if sw.device == idx]
-    acts = [{f: getattr(a, f) for f in _ACTION_FIELDS}
-            for a in s.actions if a.device == idx]
+    acts = [{**{f: getattr(a, f) for f in _ACTION_FIELDS},
+             "jump_frames": [{"name": e.name, "frame": e.frame}
+                             for e in a.jump_frames]}
+            for a in s.actions if a.device == idx and a.kind != "PYTHON"]
     visual = _collect_visual(s, idx, {m["name"] for m in maps})
     data = {"version": 1, "idx_base": 1, "label": label, "controller": cname,
             "guid": guid, "mappings": maps,
@@ -668,7 +679,7 @@ def _apply_profile(s, stem, idx, preset=False):
                           if k[0] != _scope(s.id_data)}
     if "actions" in data:
         for k in range(len(s.actions) - 1, -1, -1):
-            if s.actions[k].device == idx:
+            if s.actions[k].device == idx and s.actions[k].kind != "PYTHON":
                 s.actions.remove(k)
         for entry in data.get("actions", []):
             if not isinstance(entry, dict):
@@ -681,6 +692,11 @@ def _apply_profile(s, stem, idx, preset=False):
                         setattr(a, f, entry[f])
                     except (TypeError, ValueError):
                         pass
+            for e in entry.get("jump_frames") or []:
+                if isinstance(e, dict) and isinstance(e.get("frame"), int):
+                    n = a.jump_frames.add()
+                    n.frame = e["frame"]
+                    n.name = str(e.get("name", ""))
         _rt["act_last"] = {}
         _rt["act_press"] = {}
         _rt["rec"] = None

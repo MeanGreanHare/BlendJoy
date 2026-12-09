@@ -118,6 +118,8 @@ def _one_label(s, dev, kind, n, fmt, with_device=True):
     tag = _KIND_TAG.get(kind, "")
     if kind == "WAVE":
         return "Wave"
+    if kind == "ANIM":
+        return "Anim"
     j = _rt["joys"].get(dev)
     if hasattr(j, "input_label") and kind in ("AXIS", "BUTTON"):
         try:
@@ -160,7 +162,7 @@ def _apply_auto_name(sc, m):
     on. Waves keep their names. Renaming goes through the mapping's name
     handling, which keeps names unique and re-points its drivers."""
     s = sc.joydriver
-    if not s.auto_name or m.source in ("WAVE", "BUTTON_SET", "TRANSFORM"):
+    if not s.auto_name or m.source in ("WAVE", "ANIM", "BUTTON_SET", "TRANSFORM"):
         return False
     new = _auto_name(_dev(sc), m)
     if new and new != m.name:

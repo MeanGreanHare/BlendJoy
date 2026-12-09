@@ -106,6 +106,11 @@ _rt = {
     "install": {"state": "idle", "msg": ""},   # idle/running/done/error
     "step": {},          # (scene, mapping) -> current Increment value
     "rate": {},          # (scene, mapping) -> accumulated value in Speed mode
+    "rate_in": {},       # (scene, mapping) -> (Speed deflection -1..1, time)
+    "scrub": {},         # (scene, action index) -> scrub state
+    "py_ok": False,      # Python commands may run (this session only, never saved)
+    "cam_check": {},     # scene -> (camera name just set, time)
+    "play_dir": {},      # scene -> 1 or -1: the way BlendJoy last started playback
     "rate_t": {},        # (scene, mapping) -> time of the last Speed update
     "tap": {},           # (scene, mapping) -> press start time (Speed + tap)
     "force_dirty": False,   # make the next tick refresh drivers + viewports
@@ -128,6 +133,9 @@ _rt = {
     "auto_msg": "",      # last auto-load message for the UI
     "out": {},           # (scope, mapping) -> current output value
     "virt_btn": {},      # (device, button) -> clicks holding it down in the view
+    "vm": {},            # (scope, viewport mapping) -> increment state
+    "vm_abs": {},        # (scope, viewport mapping) -> last absolute input
+    "vm_t": {},          # scope -> time of the last viewport tick
     "virt_neg": {},      # (scope, mapping) -> clicks on the negative half of a virtual hat
     "virt_axis": {},     # (scope, mapping) -> value (-1..1) of a dragged virtual axis
     "virt_axis_exp": {}, # (scope, mapping) -> time an encoder value runs out
@@ -154,6 +162,7 @@ _rt = {
     "sw_prev": {},       # (scene, switch index) -> bank before a hold
     "pickup": {},        # (scene, mapping) -> last diff while waiting
     "wave": {},          # (scene, mapping) -> wave generator state
+    "anim": {},          # (scene, mapping) -> animation playback state
     "ramp": {},          # (scene, mapping) -> timed transition state
     "pair_one": set(),   # (scene, mapping) -> Learn only the pair's first button
     "conflict": False,   # the old BlendJoyVisual or BlendJoyMIDI add-on is enabled too
@@ -519,7 +528,7 @@ def _rewrite_driver_paths(scene, old, new):
 # resting at 0); buttons are on/off (0..1).
 _DEFAULT_RANGE = {"AXIS": (-1.0, 1.0), "HAT_X": (-1.0, 1.0),
                   "HAT_Y": (-1.0, 1.0), "WAVE": (-1.0, 1.0),
-                  "BUTTON": (0.0, 1.0), "BUTTON_SET": (0.0, 1.0)}
+                  "ANIM": (0.0, 1.0), "BUTTON": (0.0, 1.0), "BUTTON_SET": (0.0, 1.0)}
 
 
 def _mute_for(s, m):
@@ -783,7 +792,7 @@ def _eff_source(m):
     a hat, else as a button."""
     if m.source in ("BUTTON_PAIR", "ENCODER"):
         return "HAT_X"                  # -1 / 0 / +1, so it works like a hat
-    if (m.source in ("WAVE", "MULTI", "TRANSFORM")
+    if (m.source in ("WAVE", "ANIM", "MULTI", "TRANSFORM")
             or not getattr(m, "adv_input", False)):
         return m.source
     kinds = (m.source, m.src2)
@@ -811,6 +820,8 @@ def _mapping_devices(m):
         return devs
     if m.source == "WAVE":
         return set() if m.wave_gate == "ALWAYS" else {m.device}
+    if m.source == "ANIM":
+        return set() if m.anim_gate == "ALWAYS" else {m.device}
     if m.source == "BUTTON_SET":
         return set() if getattr(m, "virtual", False) else (
             {b.device for b in m.bset} or {m.device})
@@ -831,7 +842,8 @@ def _matches_filter(m, f):
     if f == "VIRTUAL":
         return bool(getattr(m, "virtual", False))
     if f == "WAVE":
-        return m.source == "WAVE" and m.wave_gate == "ALWAYS"
+        return ((m.source == "WAVE" and m.wave_gate == "ALWAYS")
+                or (m.source == "ANIM" and m.anim_gate == "ALWAYS"))
     try:
         return int(f[1:]) in _mapping_devices(m)
     except ValueError:
@@ -956,7 +968,7 @@ class _AllEntry:
     picture of its own (kept in the settings), so it can be edited and drawn
     like the other banks."""
 
-    name = "All"
+    name = "Bank 0"
     muted = False
     color = (0.6, 0.6, 0.62)
 
@@ -1008,7 +1020,7 @@ def _bank_name(s, n, short=False):
     """A bank's name. An unnamed bank is "Bank 3", or "B3" when `short`.
     A collection's banks carry the collection's name."""
     if n <= 0:
-        return "All banks"
+        return "Bank 0"
     e = _bank_entry(s, n)
     name = e.name.strip() if e is not None else ""
     if not name:
@@ -1081,15 +1093,37 @@ def _bank_locked(s, n):
         return False
 
 
+def _bank0_switch(s):
+    """The bank switch button that selects bank 0, or None."""
+    return next((x for x in s.bank_switches
+                 if x.mode in {"SELECT", "MOMENTARY"} and x.target == 0),
+                None)
+
+
 def _draw_all_row(layout, s):
-    """The All row above a bank list: the dot makes every mapping active."""
+    """Bank 0 as the first row of the bank list: its name, the switch that
+    selects it, the dot that selects it and the lock."""
     row = layout.row(align=True)
-    row.label(text="All")
+    sw = row.row(align=True)
+    sw.scale_x = 0.5
+    sw.label(text="", icon="BLANK1")
+    row.label(text=_bank_name(s, 0))
+    al = row.row(align=True)
+    al.scale_x = 0.8
+    swt = _bank0_switch(s)
+    if swt is not None:
+        al.prop(swt, "alias", text="", emboss=False,
+                placeholder="Dev%d  Button %d" % (swt.device, swt.button))
+    else:
+        al.label(text="")
     on = _abank(s) == 0
     row.operator("joydriver.bank_set", text="", depress=on,
                  icon="RADIOBUT_ON" if on else "RADIOBUT_OFF").bank = 0
+    row.label(text="", icon="BLANK1")
     row.prop(s, "bank_all_lock", text="", emboss=False,
              icon="LOCKED" if s.bank_all_lock else "UNLOCKED")
+    row.label(text="", icon="BLANK1")
+    row.label(text="", icon="BLANK1")
 
 
 def _bank_label(s, n):
@@ -1097,7 +1131,7 @@ def _bank_label(s, n):
     name."""
     e = _bank_entry(s, n)
     text = e.label.strip() if e is not None else ""
-    return text or ("All" if n == 0 else _bank_name(s, n))
+    return text or _bank_name(s, n)
 
 
 def _bank_muted(s, n):

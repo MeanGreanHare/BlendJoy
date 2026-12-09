@@ -2035,3 +2035,592 @@ Version 0.12.48
 ---------------
 - The Input field of an image element (0.12.47) is replaced by a link: an
   image has an input dot, and you wire an input element to it. See above.
+
+Version 0.13.0: the experimental fork is merged into BlendJoy
+-------------------------------------------------------------
+Everything marked "(experimental)" above, from 0.12.0 to 0.12.48, is now
+part of BlendJoy itself: a configuration for each collection (with linked
+collections, muting, copying and the configuration list), Button Set,
+Angle mode for encoders, 7-Axis Transform, parenting of elements, virtual
+bank switches, the redesigned Actions panel, pictures per button, circular
+layouts, comparisons in Show When, drag and drop of pictures onto
+elements, and image elements that link to input elements.
+BlendJoy Experimental (id "blendjoyexp") is no longer needed: remove it
+before installing 0.13.0, as both use the same names inside Blender.
+
+
+Version 0.13.1: playback, scrub and camera actions
+--------------------------------------------------
+New in the Actions panel, next to Key Button, Jump and Mute:
+
+  Play         Start the timeline playing forward. Pressed again while it
+               plays forward, it pauses. Pressed while it plays backward,
+               it switches to forward.
+  Reverse      The same, backward.
+  Stop         Stop playback and return to the first frame (the start of
+               the preview range when Preview Range is on).
+  Scrub        Move the current frame with a mapping you pick in "Scrub
+               With". What it does depends on that mapping:
+                 - Encoder: each tick moves Frames per Tick (fractions add
+                   up, so 0.5 moves a frame every second tick). The
+                   mapping's Invert turns the other way.
+                 - Any input in Speed mode (an axis, a hat, a button, an
+                   encoder in Speed mode): the deflection is the speed in
+                   frames per second; Frames per Second sets the speed at
+                   full deflection. Release and the frame stays.
+                 - An Absolute axis: its position spans the frame range.
+               Wrap Around continues at the other end instead of stopping.
+  Camera       Next, Previous (cameras of the scene, in name order,
+               wrapping) or Chosen (one particular camera object) becomes
+               the scene camera. Cameras bound to timeline markers take
+               over again when the frame changes.
+
+Play, Reverse, Stop and Camera are run by a button or a hat, as the other
+actions are (Learn, or Device / Index).
+
+With the graphical layout
+  - Any of those actions can be run from the controller view: in the
+    action, pick a mapping marked Virtual under "Virtual Button" (for a
+    Button Set, also the Set Button). Clicking that element in the view runs
+    the action, exactly as the bank switches do.
+  - A Scrub action reads a mapping, so it works with elements too: put a
+    virtual Encoder element in the view and click or scroll it, or drag a
+    virtual axis, and the timeline follows. A real encoder or stick shown
+    in the view works the same.
+  - Renaming a mapping updates the actions that use it.
+  - Scrub actions are saved in a controller profile with the device of the
+    mapping they read.
+
+Not tested in a real Blender by the author: the playback operators run
+through a window override, so if Play does nothing, tell me which Blender
+and window layout you use.
+
+
+Version 0.13.2: Change Camera reports what happened
+---------------------------------------------------
+After a Change Camera press, the Actions panel now says which camera was set
+and how many cameras the scene has, or why nothing changed: no camera in the
+scene, the chosen object is not a camera of this scene, Blender refused the
+change, or timeline markers bind cameras (they put the marker's camera back
+when the frame changes).
+
+
+Version 0.13.3: Change Camera selects the camera and snaps the viewport
+-----------------------------------------------------------------------
+Change Camera used to set only the scene camera. It now also does two things
+you can switch off in the action:
+  Select Camera   Deselects everything, selects the camera and makes it the
+                  active object.
+  Snap Viewport   Puts every 3D viewport of the scene into the view through
+                  the camera (a viewport with its own local camera is given
+                  the new camera).
+The panel message says what could not be done, for example when no 3D
+viewport of the scene is open or the camera is hidden in the view layer.
+Actions made in 0.13.1 and 0.13.2 get both options switched on.
+
+
+Version 0.13.4: Change Camera tells where it stands
+---------------------------------------------------
+The message after a Change Camera press now reads, for example,
+"Camera: Cam2 (2 of 3: Cam1, Cam2, Cam3); 1 viewport(s) switched to camera
+view". It names the position in the cycle, the cameras in order and how many
+3D viewports were switched. A third of a second later BlendJoy checks that
+the scene camera is still the one it set: if something changed it back (a
+timeline marker bound to a camera, a handler or a driver) the message says
+so and names the camera it went back to.
+
+
+Version 0.13.5: fix for marking a mapping Virtual
+-------------------------------------------------
+Turning on Virtual for a mapping (and a few other changes that redraw the
+panels) raised "NameError: _redraw_ui is not defined" in the Blender console.
+The mapping was still changed, but the redraw did not happen. Fixed.
+After installing a new version over an old one, restart Blender: dropping a
+zip onto a running Blender can leave the old code in memory.
+
+
+Version 0.13.6: Change Camera follows your selection and sticks with markers
+----------------------------------------------------------------------------
+  - Next and Previous start from the camera you have selected (the active
+    object) when "Select Camera" is on and a camera is active; otherwise
+    from the scene camera. Cycling through six cameras goes in name order
+    and wraps from the last to the first.
+  - Bind to Marker (on by default): when the timeline has markers that bind
+    cameras, Blender puts the marker's camera back after any change. The
+    action now binds the new camera to a marker at the current frame (an
+    existing marker at that frame is rebound, otherwise one is made), the
+    same as Bind Camera to Markers. A scene without camera markers gets no
+    markers.
+  - If the scene camera is still changed back, the message says how many
+    markers bind cameras, or that no marker does and another add-on or a
+    handler is changing it.
+
+
+Version 0.13.7: Change Camera snaps the viewport the way Ctrl+Numpad 0 does
+-----------------------------------------------------------------------------
+Snap Viewport now runs Blender's own Set Active Object as Camera (the same
+as Ctrl+Numpad 0 in the viewport) on each 3D viewport of the scene, which
+sets the scene camera and puts the viewport into camera view in one step.
+If Blender refuses, the view is set directly and the message says why the
+operator did not work. When no 3D viewport of the scene is found, the
+message names the scene each window shows.
+
+
+Version 0.13.8: Change Camera names the handlers that may undo it
+------------------------------------------------------------------
+When the scene camera is changed back right after Change Camera set it and
+no timeline marker binds a camera, the message now lists the handlers other
+add-ons have registered for frame changes and scene updates, for example
+"cam_switcher.core (frame_change_post)". Those are the usual way an add-on
+sets the scene camera. To confirm, disable that add-on and press the button
+again.
+
+
+Version 0.13.9: action messages are also written to the console
+---------------------------------------------------------------
+The result of every button action (and the "scene camera went back" check)
+is now also printed to Blender's system console, one line starting with
+"BlendJoy:", so it can be copied. On Windows open it with Window > Toggle
+System Console; on Linux start Blender from a terminal. Scrub does not
+print, as it would on every frame.
+
+
+Version 0.13.10: clearer viewport message
+-----------------------------------------
+When Snap Viewport finds no 3D viewport, the message now lists each window
+with the scene it shows and the types of its areas, for example
+"Scene [VIEW_3D,OUTLINER,TIMELINE]".
+
+
+Version 0.13.11: camera debug line in the console
+-------------------------------------------------
+Each Change Camera press (and each "scene camera went back" report) also
+prints a "BlendJoy camera debug:" line to the system console with the scene
+name, whether it is linked from a library, the scene each window shows, the
+scenes that have actions, the markers that bind cameras, the sequencer
+scene strips with their camera overrides, the frame and whether the
+timeline is playing.
+
+
+Version 0.13.12: Change Camera works with a collection's configuration
+-----------------------------------------------------------------------
+Actions that belong to a collection's configuration ran on a stand-in for
+the scene. Reading from it worked, but Change Camera wrote the scene camera
+to the stand-in, so the real scene's camera never changed (and the 3D
+viewports were not recognized as belonging to it). The action now works on
+the real scene: it sets the camera, selects it and switches the viewports of
+that scene to camera view. This was the cause of the camera that "went
+back": the real scene's camera had never changed.
+
+
+Version 0.14.0: the actions list, banks for actions, Jump to Frame, Key Camera
+-----------------------------------------------------------------------------
+The Actions panel now looks like the Mappings panel: a list with one row per
+action (what it does, what runs it, and the banks it is limited to) and
+buttons beside it to remove, duplicate and move the selected action. The
+settings of the selected action are below the list. A duplicate copies every
+setting, including the input: press Learn to give it its own.
+
+Works in banks
+  Every action has a scrolling list of the banks, each with its name, color
+  and the alias of the switch that selects it, and a toggle for each bank the
+  action works in. All, None and Invert set every bank at once. In a bank
+  where the action is off it does nothing (a scrub also stops, and does not
+  jump when you come back). While the active bank is "All", every action
+  works. A button held down while you switch into a bank does not fire. Old
+  actions start with every bank on. The rows of the list show the banks as
+  "B1,3"; an action that works everywhere shows nothing.
+
+Jump to Frame (new action)
+  Each Jump to Frame action has its own list of frames, with a List Name.
+  Add Current Frame (or Add Current Timecode, with the Timecode toggle on)
+  adds the frame you are on. An entry has an optional name and its frame or
+  timecode, which you can edit. The list can hold one frame.
+  A press goes to the nearest saved frame after the current one, wherever
+  you moved since the last jump (a frame equal to the current one does not
+  count). Reverse (buttons) goes to the nearest frame before it. On a hat the
+  positive direction (right or up) goes to the next frame and the negative
+  direction (left or down) to the previous one, whichever direction you
+  learned. Wrap to Start (on by default) goes from the last frame to the
+  first, and backward from the first to the last; off, it stops at the ends.
+  Timecode is mm:ss+ff, with the frames after a + (see 0.14.2), from the
+  scene's frame rate (frame 0 is 00:00+00, as in Blender).
+  The list row reads "Jump to: <List Name>: <frame or timecode>": the frame
+  the next press goes to, as frames or timecode.
+  Jump to Frame can also be run from the controller view, with a Virtual
+  Button, like the other actions.
+
+Key Camera (new action)
+  Adds a keyframe that switches to the active camera: it binds the scene
+  camera to a timeline marker at the current frame, the way Bind Camera to
+  Markers does. A marker already at that frame is rebound. From then on the
+  timeline switches to that camera at that frame. With no active camera,
+  nothing is added.
+
+Controller profiles save the banks and the frame lists of each action.
+
+
+Version 0.14.1: fix for 0.14.0 failing to activate
+--------------------------------------------------
+0.14.0 could not start ("banks_on BoolVectorProperty could not register"):
+Blender allows at most 32 toggles in one property and the banks need 128.
+The banks an action is switched off in are now kept as a short list of
+numbers, and each bank row has a checkbox button. Actions made in 0.13.x
+still work in every bank. Nothing else changed.
+
+
+Version 0.14.2: shorter timecode
+--------------------------------
+Timecode is now mm:ss+ff: minutes, seconds, a +, then the frames, for
+example 00:03+18 for 3 seconds and 18 frames at 24 fps. The hours appear
+only once the time passes an hour (01:00:00+05). When typing a timecode you
+can leave out leading parts: 3+18 is 3 seconds and 18 frames, and hh:mm:ss+ff
+and a plain frame number also work.
+
+
+Version 0.15.0: Driver Mappings, Command Mappings, Python, Viewport Mappings
+----------------------------------------------------------------------------
+Names. "Mappings" is now "Driver Mappings" and "Actions" is now "Command
+Mappings" (the panel, buttons and messages). Nothing in your files changes.
+
+Python command (Command Mappings > Python)
+  Runs a one-line command or a script from a Text editor block when its
+  button or hat is pressed. The code can use bpy, scene (the real scene)
+  and command (the Python command itself). Errors are printed to the system
+  console and shown in the panel.
+  Safety: a file's Python commands never run on their own. After opening a
+  file, press "Allow Python Commands" in the Command Mappings panel; the
+  permission lasts for the session only and is never saved. Controller
+  profiles do not carry Python commands.
+
+Viewport Mappings (new panel under Command Mappings)
+  Moves the 3D viewport (every 3D view in a window showing the scene; a
+  view looking through a camera is left alone).
+  Add one with Turn, Tilt, Pan X, Pan Y or Zoom, then move the axis or hat,
+  or press a button, to assign it (a button asks for a second button: the
+  first moves one way, the second the other). Each mapping has:
+    Transform  Orbit, Pan or Zoom.
+    Axis       Orbit: Z turns left/right, X tilts up/down, Y rolls.
+               Pan: X right/left, Y up/down, Z forward/back along the view.
+               Zoom has no axis.
+    Mode       Speed: the deflection is a rate (Orbit degrees per second,
+                 Pan view distances per second, Zoom 1 = shrink the
+                 distance by a factor of e each second). Has a dead zone.
+               Increment: one step per push (Orbit degrees, Pan a fraction
+                 of the view distance, Zoom a fraction closer). Repeat
+                 gives steps per second while held, after a short pause.
+               Absolute: the input sets the value across Min..Max. Orbit
+                 uses degrees (turn, tilt, or roll about the view axis; a
+                 normal turntable view has no roll). Zoom is the view
+                 distance. Pan sets the world X / Y / Z of the view centre.
+                 It only acts when the input changes, so the mouse stays in
+                 charge while the stick rests.
+    Input      Axis, Hat X, Hat Y, Button Pair, or Driver Mapping (use an
+               input of the Driver Mappings list, including a virtual
+               joystick axis, hat or button pair from the controller view).
+    Invert, and for an axis "Trigger" (reads 0..1).
+  Changing the Transform or Axis of a mapping resets its speed, step and
+  range to that type's defaults.
+  Hold button: "Hold Button" turns on a button that must be held for
+  viewport mappings to act. "All Mappings" makes it apply to every mapping;
+  "Marked Mappings" applies it only to those with Needs Hold ticked. Learn a
+  button, or name a virtual button of the Driver Mappings. A push that was
+  already held when Hold is pressed does not fire.
+  Viewport mappings are not saved in controller profiles and do not
+  follow banks.
+
+
+Version 0.15.1: object mappings, viewport mapping banks, Place on Layout
+------------------------------------------------------------------------
+Viewport Mappings can now drive objects. Add one with the Object button (or
+set Transform to Object). The Objects choice picks the Active object or
+every Selected object, and a 3x3 grid of toggles picks the channels it
+drives: the rows are X, Y and Z, the columns Location, Rotation and Scale.
+Any mix works: one input can move X and Y together, or turn Z and scale Z.
+  Speed      per second at full deflection (set for each column in use:
+             Location units, Rotation degrees, Scale added to the scale).
+  Increment  per push, with the same three numbers and optional Repeat.
+  Absolute   the input sets each column across its own Min..Max (rotation
+             in degrees). Acts only when the input changes.
+Channels locked on the object (the padlocks) are left alone. Location is the
+object's own Location value (so inside a parent it is in the parent's
+space). Objects in Axis-Angle rotation mode are skipped for rotation; Quaternion
+objects are turned through Euler. The viewport mappings you had (Orbit, Pan,
+Zoom) are unchanged. Object mappings work without a 3D viewport.
+
+Banks. Viewport mappings have the same "Works in banks" list as Command
+Mappings: a checkbox per bank, with All / None / Invert. The list row shows
+the banks it is limited to. With "All banks" active (no bank chosen) every
+mapping works.
+
+Place on Layout. Every row of the Driver Mappings list and of the Banks list
+has a small pivot icon at its right end. Click it, then click where you want
+it in the Controller View: a mapping becomes an Input element that follows
+it (as when you add an element with that mapping selected); a bank becomes a
+text label with the bank's name. The list entry stays. Click the icon again,
+or right-click in the view, to cancel; the view shows a green reminder while
+something is picked up. The Controller View must be open.
+Note: Blender gives add-ons no way to start a real drag from a list row, so
+this is pick up, then click, rather than hold and drop.
+
+
+Version 0.15.2: per-mapping Hold, collapsible banks, section switches
+---------------------------------------------------------------------
+Hold button. It now belongs to each viewport mapping (the global Hold
+button is gone). Tick Hold Button in a mapping's settings, then Learn a
+button or name a virtual button of the Driver Mappings. The mapping works
+only while it is held. Mappings may share one button (learn the same one, or
+name the same virtual button); a mapping with Hold ticked but no button yet
+does nothing. Duplicating a mapping copies its Hold button too.
+
+Works in banks. The list is collapsible, in Command Mappings and Viewport
+Mappings. Closed, the same line names the banks it works in: "All banks",
+"No bank", or the first three banks followed by "etc." when there are more.
+
+Section switches. Driver Mappings is now its own collapsible section, and
+each of Driver Mappings, Command Mappings and Viewport Mappings has a
+checkbox in its header. Unchecked, the section is greyed out and does
+nothing (driver mappings stop reading their inputs and their outputs stay
+where they were). The setting is kept per configuration.
+
+Device 0. Device 0 is the Virtual device: it is listed first, locked, and no
+controller can take it. Use it for inputs that only exist as clicks in the
+controller view. Real controllers keep numbers from 1; axes, buttons and
+hats still count from 1.
+
+Command Mappings add buttons are now in three rows of four: Reverse, Stop,
+Play, Mute / Jump-, Jump to frame, Jump +, Camera / Python, Scrub, Key
+Button, Key Camera.
+
+
+Version 0.15.3: panels split, Place on Layout everywhere
+--------------------------------------------------------
+Collections, Banks and Driver Mappings are now sub-panels of their own, like
+Command Mappings and Viewport Mappings, in this order: Collections, Banks,
+Driver Mappings, Command Mappings, Viewport Mappings, Controller Profiles,
+Live Monitor. Driver Mappings has its on / off checkbox in the header, at the
+left like the others. The Collections header has no icon; it shows the
+configuration in use in brackets.
+
+Place on Layout now also sits at the right end of every row of the Command
+Mappings and Viewport Mappings lists. Click it, then click in the Controller
+View: a command or viewport mapping becomes a text label with its name (the
+layout has no element that follows them). Mappings still become input
+elements and banks a label.
+
+
+Version 0.15.4: two-way commands, Place on Layout as inputs, fitted text
+------------------------------------------------------------------------
+Two-way command inputs. The Input dropdown of a command now has Hat Up /
+Down, Hat Left / Right and Button Pair (Learn takes the first button, then
+asks for the second; Learn 2 redoes just the second). With such an input the
+other way does the opposite:
+  Play     <-> Reverse
+  Jump +   <-> Jump -   (the frame step changes sign)
+  Jump to Frame: next <-> previous frame of its list
+  Camera Next <-> Camera Previous (and the reverse for Previous)
+A virtual hat or button pair named in Virtual Button works the same way.
+Other commands (Stop, Mute, Key, Python, Key Camera) run for either way. Hat
+Up, Hat Down, Hat Left and Hat Right remain single directions, so existing
+commands behave as before. Jump + with Repeat repeats while the input is held.
+
+Place on Layout for a command or viewport mapping now drops an input element
+that shows the input it uses (a hat, a button pair, a button ...). It follows
+a Driver Mapping that reads the same input; if there is none, one is created
+with the command's name (it is an ordinary Driver Mapping and can be renamed
+or removed). A command with no input yet reports that instead.
+
+Fit Text. Text boxes and input elements have a Fit Text toggle, on by
+default: the text is sized to fill the box or element, with a margin, and
+wraps in text boxes. Turn it off to use the Size setting as before.
+
+Layout of the panels: Collections and Banks are now ordinary panels under
+BlendJoy, not nested in it. Poll Rate, Min Change and Force Full Update share
+one line.
+
+
+Version 0.15.5: layout elements now drive commands and viewport mappings
+------------------------------------------------------------------------
+Clicking an element in the controller view now reaches the commands and
+viewport mappings that use the same input. Before, only buttons and the new
+two-way inputs saw clicks. Now:
+  * commands on Hat Up, Down, Left or Right react to clicks on a hat element;
+  * a viewport mapping on an axis follows that axis when you drag its
+    element (hats and button pairs already did).
+
+
+Version 0.15.6: rotated sliders, Collections and Banks back in place
+--------------------------------------------------------------------
+In the Controller View a Linear axis slider that is rotated now slides along
+its own turned axis, both when you drag it and when a real axis moves it
+(a Vertical slider slides along its turned vertical). The output value still
+follows how far it has slid along that axis.
+
+Collections and Banks are back inside the BlendJoy panel, below the poll
+settings and above Driver Mappings, as one collapsible section each (the
+extra nested layer is gone).
+
+
+Version 0.16.0: split segments and wire activation colors
+---------------------------------------------------------
+Hats, button pairs, two hats and button sets in the Controller View can now
+come apart.
+
+Split Segments (element sidebar, under the input settings): tick it and the
+element is drawn as separate pieces - the two halves of a hat or pair, the
+four sides of two hats, or the buttons of a set (the whole-shape background
+is no longer drawn). Hold Ctrl and drag a piece to move it on its own; the
+others stay put. Esc or right-click cancels the move. A wire joins every
+moved piece to the spot where it used to sit.
+
+  * Wire Color / Wire Thickness style those wires.
+  * Activation Color (optional): the wire takes this color while its piece
+    is pressed (for a button set, while it is the chosen button).
+  * Put Segments Back returns all pieces to their original spots.
+  * Moved pieces can be clicked (and pressed in a locked layout) where they
+    now are; the empty spot they left presses nothing.
+  * Pictures (image layers) are not split; they stay whole. Unticking Split
+    Segments keeps the positions for next time.
+
+Value text wires: every Value text now has an optional Activation Color too.
+While the input it reads is active, its wire takes that color.
+
+
+Version 0.16.1: Ctrl+drag fix
+-----------------------------
+Ctrl+drag on a split segment did nothing because the Ctrl+click was never
+passed to the Controller View. It is now, so segments can be moved.
+
+
+Version 0.16.2: more for split segments
+---------------------------------------
+  * Axis elements can split too: a slider into its two halves, a stick (two
+    axes) into its right, left, top and bottom sides. Each lights with the
+    axis value, like before, and the wires and activation colors work.
+  * Pictures follow their segment, as they do for a Button Set. In the
+    element sidebar, pick a segment (the Segment number, which Ctrl+click or
+    Ctrl+drag in the layout also sets) and set its Picture, or drop a
+    picture file onto the segment in the layout.
+  * Every segment can be a Rectangle or a Circle (a circle becomes an ellipse
+    when its width and height differ) instead of the piece it was cut from,
+    and has its own Width and Height (0 = the size it was cut at). With the
+    Original shape a size stretches the cut piece.
+  * Ctrl+Shift+drag a segment to resize it: the edge you grabbed follows the
+    mouse while the segment's centre stays put (Alt turns snapping off).
+  * Put Segments Back also resets shapes and sizes (pictures stay).
+
+
+Version 0.16.3: tidier element sidebar
+--------------------------------------
+  * For input elements, Show Label (eye icon) and Fit Text (frame icon) sit
+    in the same line as the Label field; Show Value is the line after it.
+  * Colors is a collapsible section.
+  * Transform is a collapsible section for every element, and now starts
+    with X, Y, Width and Height, followed by Rotation, Shear and the flips.
+
+
+Version 0.16.4: element sidebar order
+-------------------------------------
+For every kind of input element the sidebar now reads: the input line(s),
+then Label (with Show Label and Fit Text), Show Value, Shape, and after those
+the settings that belong to the kind.
+
+Button Set: Input, Label, Show Value, Shape, Arrangement, Layout, Count,
+Split Segments (then the button pictures). Sliders, sticks, knobs, hats and
+pairs follow the same pattern; Driver Value moved to the end.
+
+
+Version 0.17.0: export and import a bank
+----------------------------------------
+Banks section, at the bottom: Export / Import a Bank.
+
+Export: pick a bank from the list of the active collection's banks, give the
+file a name if you like (empty: the bank's name) and press Export Bank. The
+file goes into the "banks" folder inside the BlendJoy profiles folder (a
+second export under the same name becomes "Name 2"; nothing is overwritten).
+Its pictures are copied to banks/images/<name>/.
+
+What a bank file holds, from every controller:
+  * the Driver Mappings of the bank, virtual controllers included;
+  * the Command Mappings and Viewport Mappings that work in this bank and in
+    only some banks (ones that work in every bank belong to no bank and are
+    not exported; Python commands are never exported);
+  * the Controller View tabs that belong to the bank, and elements of the
+    bank placed on other tabs.
+Things the bank uses from outside it (a command that points at a mapping of
+another bank, say) keep the name they had.
+
+Import: press the folder button to pick a bank file (it opens in the banks
+folder), choose the bank slot to put it in (or "New bank slot"), and press
+Import Bank. The imported commands and viewport mappings work in that slot
+only. A mapping whose name is already taken gets a number added (and
+everything that points at it follows). A slot without a name takes the name
+and color of the bank in the file. "Replace what is there" first removes what
+the slot holds (after asking); off, the import is added to the slot.
+
+Also: the mute speaker icons are swapped (Bank, Driver Mapping and
+Collection lists, and the Drivers Muted button).
+
+
+Version 0.17.1: Bank 0
+----------------------
+"All" is now called Bank 0 everywhere (bank lists, the Bank dropdowns, the
+controller view's bank strip, tab dialogs).
+
+  * The separate "All" line above the bank list is gone. Bank 0 is the first
+    row of the Banks list instead, with its switch alias, the dot that
+    selects it and its lock.
+  * Bank 0 is also the first row of every "Works in banks" list of a Command
+    Mapping and a Viewport Mapping, with a tick like the other banks. While
+    Bank 0 is the active bank, a command or viewport mapping works only if
+    its Bank 0 box is ticked. Existing ones keep working in Bank 0 (the box
+    starts ticked), and "None" / "Invert" include Bank 0 as well.
+  * The summary beside "Works in banks" and the bank tags in the lists count
+    Bank 0 ("Bank 0, Bank 1, etc.", "B0,1,3").
+  * Driver Mappings are unchanged: a mapping set to Bank 0 works in every
+    bank, and while Bank 0 is the active bank every mapping works.
+
+
+Version 0.17.2: Bank 0 export and import
+----------------------------------------
+Export Bank and the import slot list now start with Bank 0.
+
+  * Exporting Bank 0 saves what is shared: the Bank 0 driver mappings, the
+    commands and viewport mappings that work in every bank, and the tabs not
+    tied to a bank.
+  * Include Bank 0 (under the bank list, when a numbered bank is chosen)
+    merges Bank 0 into the file with the bank. Imported, everything lands in
+    the one slot you pick (its commands then work in that slot only).
+  * Import can put any bank file into Bank 0. A Bank 0 file imported back
+    into Bank 0 keeps its commands working in every bank as they were; any
+    other file imported into Bank 0 works in Bank 0 only. "Replace what is
+    there" on Bank 0 removes its mappings, the commands and viewport mappings
+    that work in every bank, and the tabs not tied to a bank (after asking).
+
+
+Version 0.18.0: Animation mappings, waves toggle by default
+------------------------------------------------------------
+New Source "Animation" plays a Blender Action. It is started like a wave
+generator, from a button (Device and Index), or by itself.
+
+  * Action / Slot: the action to play (Blender 4.4+ actions have slots; leave
+    Slot empty for the first object slot). Custom Range plays only a part.
+  * Apply To: an object that the action's animation is applied to while it
+    plays. Leave it empty to use only the mapping's output, the position in
+    the sequence from 0 to 1, with drivers. Do not also assign the action to
+    the same object, or Blender's own animation will fight with it.
+  * Run: Once per Press (default; each press plays it once from the start,
+    a press during playback restarts it), Always, While Button Held, or
+    Toggle with Button.
+  * Repeat: Play Once, Loop or Ping-Pong. With Once per Press, Loop and
+    Ping-Pong make a press start it and the next press stop it.
+  * When Stopped (Hold / Toggle): Hold Frame (resumes from there), Return to
+    Start, or Play to End. When Finished (Play Once): hold the last frame or
+    return to the start.
+  * Speed: 1 is the scene's frame rate. Speed Control scales it by another
+    mapping's position in its range.
+  * The output range is 0 to 1 by default. The action and object are not
+    saved in profiles or bank files; the other settings are.
+
+Wave generators now start in Toggle with Button. Waves made before this
+update keep the Run setting they had.

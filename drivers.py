@@ -69,8 +69,12 @@ def _copy_deep(src, dst):
             continue
         if p.type == "POINTER":
             sub = getattr(src, pid, None)
-            if sub is not None and getattr(dst, pid, None) is not None:
+            if sub is not None and getattr(sub, "id_data", None) is sub:
+                setattr(dst, pid, sub)          # an Action or Object
+            elif sub is not None and getattr(dst, pid, None) is not None:
                 _copy_deep(sub, getattr(dst, pid))
+            elif sub is None and not p.is_readonly:
+                setattr(dst, pid, None)
         else:
             setattr(dst, pid, getattr(src, pid))
 

@@ -12,11 +12,12 @@ from . import linuxinput, midiinput
 from .devices import _init, _learn, _rescan, _shutdown, _sync_slots
 from .icons import _icons_poll
 from .processing import (_process, _sub_key, _tr_chan, _TR_TAGS,
-                         _wave_state)
+                         _wave_state, _anim_state)
 from .banks import _ensure_banks, _learn_switch, _process_switches
-from .keying import _learn_action, _process_actions, _record_tick
+from .keying import _learn_action, _learn_action2, _process_actions, _record_tick
+from .viewmaps import _learn_hold, _learn_viewmap, _process_viewmaps
 from .migrations import (_migrate_index_base, _migrate_legacy_drivers,
-                         _migrate_bank_mutes, _migrate_curves, _migrate_elem_banks, _migrate_limits, _migrate_step_limit, _migrate_wave_gate, _stamp_new_scenes)
+                         _migrate_bank_mutes, _migrate_curves, _migrate_elem_banks, _migrate_limits, _migrate_step_limit, _migrate_wave_gate, _migrate_wave_toggle, _stamp_new_scenes)
 from .nicknames import _apply_auto_name, _sync_nicks
 from .profiles import _auto_apply
 from .visual import _ensure_visual, _visual_tick
@@ -113,6 +114,7 @@ def _tick_impl():
             _migrate_limits(sj)
             _migrate_bank_mutes(sj)
             _migrate_elem_banks(sj)
+            _migrate_wave_toggle(sj)
             _migrate_curves(sj)
         min_change = _dev(sc).min_change
         for i, sw in enumerate(sj.bank_switches):
@@ -130,16 +132,36 @@ def _tick_impl():
                 akey = ("act:" + sc.name, str(i))
                 learning_keys.add(akey)
                 _learn_action(a, akey, sc.name, i)
+            elif a.learning2:
+                akey = ("act2:" + sc.name, str(i))
+                learning_keys.add(akey)
+                _learn_action2(a, akey, sc.name, i)
+        for i, vm in enumerate(sj.viewmaps):
+            if vm.hold_learning:
+                hkey = ("vhold:" + sc.name, str(i))
+                learning_keys.add(hkey)
+                _learn_hold(vm, hkey)
+            if vm.learning or vm.learning2:
+                vkey = ("vmap:" + sc.name, str(i))
+                learning_keys.add(vkey)
+                _learn_viewmap(vm, vkey)
         try:
-            _process_actions(sc)
+            if sj.command_maps_on:
+                _process_actions(sc)
             _record_tick(sc)
+        except Exception:  # noqa: BLE001
+            if not linked:
+                raise
+        try:
+            if sj.view_maps_on:
+                _process_viewmaps(sc)
         except Exception:  # noqa: BLE001
             if not linked:
                 raise
         mirrors = []
         if linked and not (sj.drivers_muted or _config_muted(sc)):
             mirrors = _mirror_texts(sc)     # what the linked drivers read
-        for m in sj.mappings:
+        for m in (sj.mappings if sj.driver_maps_on else ()):
             key = (sc.name, m.name)
             if m.learning or m.learning2:
                 learning_keys.add(key)
@@ -151,6 +173,8 @@ def _tick_impl():
                 if m.source == "WAVE":
                     # The press that taught us must not also fire the gate.
                     _wave_state(key, time.perf_counter())["btn"] = True
+                elif m.source == "ANIM":
+                    _anim_state(key, time.perf_counter())["btn"] = True
             if m.source == "TRANSFORM":
                 waiting = False
                 for tag in _TR_TAGS:
