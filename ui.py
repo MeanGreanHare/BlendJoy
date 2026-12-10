@@ -14,7 +14,7 @@ from .bankmask import tag as bank_tag
 from .common import (_CARRIER_NAME, _bank_color, _bank_entry, _bank_name,
                      _abank, _cfg, _coll_by_key, _configured_collections,
                      _bank0_switch, _draw_all_row, _is_linked_owner, _linked_state, _rt, _scope,
-                     _shown_bank, _src,
+                     _shown_bank, _src, _advanced,
                      _conflict, _driver_path, _eff_source, _guarded,
                      _is_angle, _is_trigger, _rest_mode,
                      _matches_filter, _mode_of, _out, _out_scale, _rt)
@@ -379,11 +379,14 @@ class JOYDRIVER_UL_mappings(UIList):
                 or item.sub_b.learning
                 or (item.source == "TRANSFORM" and any(
                     _tr_chan(item, t).learning or _tr_chan(item, t).learning2
-                    for t in _TR_TAGS))):
+                    for t in _TR_TAGS))
+                or (item.source == "COLOR" and any(
+                    getattr(item, c).learning or getattr(item, c).learning2
+                    for c in ("cc1", "cc2", "cc3", "cca")))):
             row.label(text="Listening...", icon="REC")
         else:
             tag = ""
-            if item.bank:
+            if item.bank and _advanced():
                 info = _bank_entry(sj, item.bank)
                 if info is not None:
                     sw = row.row(align=True)
@@ -404,6 +407,12 @@ class JOYDRIVER_UL_mappings(UIList):
                     tag, _short_input(item.sub_a),
                     _COMBINE_SHORT[item.combine],
                     _short_input(item.sub_b)))
+            elif item.source == "COLOR":
+                row.label(text="%sColor %s" % (tag, item.col_model))
+            elif item.source == "NUMBER":
+                row.label(text="%sNumber %s" % (tag, _widgets_num(item)))
+            elif item.source == "LIST":
+                row.label(text="%sList: %s" % (tag, _widgets_list(item)))
             elif item.source == "WAVE":
                 row.label(text="%sWave %.2f Hz" % (tag, item.wave_freq))
             elif item.source == "ANIM":
@@ -432,7 +441,7 @@ class JOYDRIVER_UL_mappings(UIList):
                         if item.device2 != item.device else "",
                         _SRC_SHORT[item.src2], item.index2)
                 row.label(text=text)
-        row.label(text="" if item.source == "TRANSFORM"
+        row.label(text="" if item.source in ("TRANSFORM", "COLOR")
                   else "%+.3f" % _out(_scope(item.id_data), item))
         op = row.operator("joydriver.vis_place", text="", emboss=False,
                           icon="PIVOT_CURSOR")
@@ -441,10 +450,166 @@ class JOYDRIVER_UL_mappings(UIList):
                  icon="MUTE_IPO_OFF" if item.muted else "MUTE_IPO_ON")
 
 
+def _widgets_num(m):
+    from .widgets import num_text
+    return num_text(m)
+
+
+def _widgets_list(m):
+    from .widgets import list_text
+    return list_text(m)
+
+
+def _bank_pick(col, m):
+    """The Bank dropdown of a mapping (Advanced Mode only)."""
+    if _advanced():
+        col.prop(m, "bank_pick")
+
+
+def _draw_ctl(col, s, m, flag):
+    """The controller input of a Number or a List."""
+    col.prop(m, flag)
+    if not getattr(m, flag):
+        return
+    ch = m.ctl
+    c = col.box().column()
+    c.use_property_split = True
+    c.prop(ch, "source")
+    pair = ch.source in ("BUTTON_PAIR", "ENCODER")
+    text = ("Listening..." if (ch.learning or ch.learning2)
+            else "Learn Pair" if pair else "Learn Input")
+    if ch.learning and not pair:
+        text = "Listening..."
+    c.operator("joydriver.learn", text=text, icon="REC",
+               depress=ch.learning or ch.learning2).side = "CTL"
+    row = c.row(align=True)
+    row.prop(ch, "device")
+    row.prop(ch, "index")
+    if pair:
+        row = c.row(align=True)
+        row.prop(ch, "device2")
+        row.prop(ch, "index2")
+    if ch.source == "AXIS":
+        c.prop(ch, "deadzone")
+    c.prop(ch, "invert")
+
+
+def _draw_number(box, s, m):
+    col = box.column()
+    col.prop(m, "num_value")
+    col.prop(m, "num_int")
+    # Output Max on top, Default in the middle, Output Min at the bottom,
+    # each limit with a lock: locked keeps the number inside it.
+    for name, flag in (("num_max", "num_uncap_max"), ("num_default", None),
+                       ("num_min", "num_uncap_min")):
+        row = col.row(align=True)
+        field = row.column(align=True)
+        if flag:
+            field.active = not getattr(m, flag)
+        field.prop(m, name)
+        if flag:
+            row.column(align=True).prop(
+                m, flag, text="", toggle=True,
+                icon="UNLOCKED" if getattr(m, flag) else "LOCKED")
+    col.prop(m, "num_step")
+    col.prop(m, "num_drag")
+    _draw_ctl(col, s, m, "num_ctrl")
+    if m.num_ctrl and m.ctl.source == "AXIS":
+        col.prop(m, "num_speed")
+    col.prop(s, "auto_name")
+
+
+def _draw_color(box, s, m):
+    """A Color Picker: its model, its values, and the inputs that change
+    them. Each value is a driver variable of its own."""
+    from . import colors
+    col = box.column()
+    col.prop(m, "col_model", expand=True)
+    tags = colors.TAGS[m.col_model]
+    for tag, prop in zip(tags, ("col_1", "col_2", "col_3")):
+        col.prop(m, prop, text=colors.NAMES[tag], slider=True)
+    col.prop(m, "col_use_alpha")
+    if m.col_use_alpha:
+        col.prop(m, "col_alpha", slider=True)
+    r, g, b = colors.to_rgb(m.col_model, m.col_1, m.col_2, m.col_3)
+    col.label(text="Hex %s" % colors.hex_of(r, g, b))
+    col.separator()
+    col.prop(m, "col_eye")
+    if m.col_eye:
+        col.prop(m, "col_eye_hold")
+        col.label(text="Reads the colour under the crosshair of its "
+                  "element", icon="INFO")
+    col.prop(m, "col_step")
+    if not m.col_eye:
+        col.prop(m, "col_ctrl")
+    if m.col_ctrl and not m.col_eye:
+        any_axis = False
+        names = list(zip(("cc1", "cc2", "cc3", "cca"),
+                         ("K1", "K2", "K3", "KA"),
+                         tags + ("A",)))
+        for chn, side, tag in names:
+            if side == "KA" and not m.col_use_alpha:
+                continue
+            ch = getattr(m, chn)
+            any_axis = any_axis or ch.source == "AXIS"
+            c = col.box().column()
+            c.use_property_split = True
+            c.label(text=colors.NAMES[tag])
+            c.prop(ch, "source")
+            pair = ch.source in ("BUTTON_PAIR", "ENCODER")
+            text = ("Listening..." if (ch.learning or ch.learning2)
+                    else "Learn Pair" if pair else "Learn Input")
+            c.operator("joydriver.learn", text=text, icon="REC",
+                       depress=ch.learning or ch.learning2).side = side
+            row = c.row(align=True)
+            row.prop(ch, "device")
+            row.prop(ch, "index")
+            if pair:
+                row = c.row(align=True)
+                row.prop(ch, "device2")
+                row.prop(ch, "index2")
+            if ch.source == "AXIS":
+                c.prop(ch, "deadzone")
+            c.prop(ch, "invert")
+        if any_axis:
+            col.prop(m, "col_speed")
+    col.separator()
+    for tag in tags + (("A",) if m.col_use_alpha else ()):
+        r = col.row(align=True)
+        r.label(text="%s: %s" % (colors.NAMES[tag], _driver_path(
+            "%s#%s" % (m.name, tag))))
+        r.operator("joydriver.copy_path", text="",
+                   icon="COPYDOWN").channel = tag
+
+
+def _draw_list(box, s, m):
+    col = box.column()
+    row = col.row()
+    row.template_list("JOYDRIVER_UL_list_items", "", m, "lst_items",
+                      m, "lst_active", rows=4)
+    side = row.column(align=True)
+    side.operator("joydriver.list_item", icon="ADD", text="").action = "ADD"
+    side.operator("joydriver.list_item", icon="REMOVE",
+                  text="").action = "REMOVE"
+    side.separator()
+    side.operator("joydriver.list_item", icon="TRIA_UP",
+                  text="").action = "UP"
+    side.operator("joydriver.list_item", icon="TRIA_DOWN",
+                  text="").action = "DOWN"
+    if m.lst_items:
+        col.prop(m, "lst_index", text="Selected (0 is the first)")
+        col.label(text="Selected: %s" % (
+            m.lst_items[min(m.lst_index, len(m.lst_items) - 1)].alias
+            or "(no name)"))
+    col.prop(m, "lst_wrap")
+    _draw_ctl(col, s, m, "lst_ctrl")
+    col.prop(s, "auto_name")
+
+
 def _draw_tr7(box, src, s, m, key):
     """The settings of a 7-Axis Transform: one block per channel."""
     col = box.column()
-    col.prop(m, "bank_pick")
+    _bank_pick(col, m)
     col.prop(s, "auto_name")
     col.label(text="Select its element in the controller view and drag the "
                    "cyan handles", icon="INFO")
@@ -493,7 +658,7 @@ def _draw_input(col, s, m, top, side=""):
         btn.prop(m, "device")
         btn.prop(m, "index")
         if top:
-            col.prop(m, "bank_pick")
+            _bank_pick(col, m)
         col.separator()
         col.prop(m, "wave_gate")
         if m.wave_gate != "ALWAYS":
@@ -514,7 +679,7 @@ def _draw_input(col, s, m, top, side=""):
         btn.prop(m, "device")
         btn.prop(m, "index")
         if top:
-            col.prop(m, "bank_pick")
+            _bank_pick(col, m)
         col.separator()
         col.prop(m, "anim_action")
         if m.anim_action is not None and hasattr(m.anim_action, "slots"):
@@ -557,7 +722,7 @@ def _draw_input(col, s, m, top, side=""):
         if virt:
             col.label(text="Click its buttons in the controller view")
         if top:
-            col.prop(m, "bank_pick")
+            _bank_pick(col, m)
         col.separator()
         col.prop(m, "transition")
         if m.transition == "TIMED":
@@ -599,7 +764,7 @@ def _draw_input(col, s, m, top, side=""):
             col.prop(m, "device")
             col.prop(m, "index")
         if top:
-            col.prop(m, "bank_pick")
+            _bank_pick(col, m)
             if m.source not in ("BUTTON_PAIR", "ENCODER"):
                 col.prop(m, "adv_input")
             if m.adv_input and m.source not in ("BUTTON_PAIR", "ENCODER"):
@@ -870,6 +1035,16 @@ def _draw_banks(layout, s, ss=None, sc=None):
             _bank_hint(col, s, sw.target)
 
 
+class JOYDRIVER_UL_list_items(UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data,
+                  active_propname, index):
+        row = layout.row(align=True)
+        row.label(text="%d" % index)
+        row.prop(item, "alias", text="", emboss=False,
+                 placeholder="Name")
+        row.prop(item, "value", text="")
+
+
 class JOYDRIVER_PT_main(Panel):
     bl_label = "BlendJoy"
     bl_idname = "JOYDRIVER_PT_main"
@@ -1019,8 +1194,9 @@ class JOYDRIVER_PT_main(Panel):
         row.prop(ss, "force_update", toggle=True)
 
         try:
-            _draw_collections(layout, s, ss, sc)
-            _draw_banks(layout, s, ss, sc)
+            if _advanced():
+                _draw_collections(layout, s, ss, sc)
+                _draw_banks(layout, s, ss, sc)
         except Exception as ex:  # noqa: BLE001
             layout.label(text="Banks could not be drawn: %s" % ex, icon="ERROR")
 
@@ -1082,10 +1258,16 @@ class JOYDRIVER_PT_drivers(Panel):
         box.prop(m, "source")           # on top, right above Learn Input
         if m.source == "TRANSFORM":
             _draw_tr7(box, src, s, m, key)
+        elif m.source == "COLOR":
+            _draw_color(box, s, m)
+        elif m.source == "NUMBER":
+            _draw_number(box, s, m)
+        elif m.source == "LIST":
+            _draw_list(box, s, m)
         elif m.source == "MULTI":
             col = box.column()
             col.prop(m, "combine")
-            col.prop(m, "bank_pick")
+            _bank_pick(col, m)
             col.prop(s, "auto_name")
             split = box.split(factor=0.5, align=True)
             for tag, sub in (("A", m.sub_a), ("B", m.sub_b)):
@@ -1153,6 +1335,10 @@ class JOYDRIVER_PT_drivers(Panel):
 class JOYDRIVER_PT_actions(Panel):
     bl_label = "Command Mappings"
     bl_idname = "JOYDRIVER_PT_actions"
+
+    @classmethod
+    def poll(cls, context):
+        return _advanced()
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
     bl_context = "scene"
@@ -1412,6 +1598,10 @@ class JOYDRIVER_UL_viewmaps(UIList):
 class JOYDRIVER_PT_viewmaps(Panel):
     bl_label = "Viewport Mappings"
     bl_idname = "JOYDRIVER_PT_viewmaps"
+
+    @classmethod
+    def poll(cls, context):
+        return _advanced()
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
     bl_context = "scene"
@@ -1573,6 +1763,10 @@ class JOYDRIVER_PT_viewmaps(Panel):
 class JOYDRIVER_PT_profiles(Panel):
     bl_label = "Controller Profiles"
     bl_idname = "JOYDRIVER_PT_profiles"
+
+    @classmethod
+    def poll(cls, context):
+        return _advanced()
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
     bl_context = "scene"

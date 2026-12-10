@@ -612,6 +612,94 @@ def _set_step(m, key, now, min_change, cur):
     return cur, False
 
 
+def _ctrl_events(sub, key, now, tag):
+    """What a controller input does to a Number or a List: (rate, steps).
+    An axis gives a rate in -1..1 (its deflection after the dead zone). A
+    button, hat or button pair gives +1/-1 steps on each press, repeating
+    while held. An encoder gives its ticks."""
+    st = _rt["ctrl"].setdefault((key, tag), {"t": now, "last": 0, "rep": 0.0})
+    dt = max(0.0, min(0.25, now - st["t"]))
+    st["t"] = now
+    if sub.source == "ENCODER":
+        ticks, _speed = _enc_take(sub, (key, tag), now)
+        return 0.0, int(ticks), dt
+    r = _read(sub)
+    if r is None:
+        st["last"] = 0
+        return 0.0, 0, dt
+    v = r[0]
+    if sub.source == "AXIS":
+        a = abs(v)
+        dz = sub.deadzone
+        v = 0.0 if a <= dz else math.copysign((a - dz) / (1.0 - dz), v)
+        return (-v if sub.invert else v), 0, dt
+    sign = 1 if v > 0.5 else -1 if v < -0.5 else 0
+    if sub.invert:
+        sign = -sign
+    steps = 0
+    if sign != 0 and sign != st["last"]:
+        steps = sign
+        st["rep"] = now + 0.4               # then repeats while held
+    elif sign != 0 and now >= st["rep"]:
+        steps = sign
+        st["rep"] = now + 0.1
+    st["last"] = sign
+    return 0.0, steps, dt
+
+
+def _number_step(m, key, now, min_change, cur):
+    """Number: its value is the stored number, changed by the controller
+    input (if any), and the controller view."""
+    v = m.num_value
+    if m.num_ctrl:
+        rate, steps, dt = _ctrl_events(m.ctl, key, now, "num")
+        whole = m.num_int
+        st = _rt["ctrl"][(key, "num")]
+        if rate:
+            st["acc"] = st.get("acc", 0.0) + rate * m.num_speed * dt
+            if whole:
+                n = int(st["acc"])
+                st["acc"] -= n
+                v += n
+            else:
+                v += st["acc"]
+                st["acc"] = 0.0
+        if steps:
+            v += steps * (max(1.0, round(m.num_step)) if whole
+                          else m.num_step)
+    if not m.num_uncap_max:
+        v = min(m.num_max, v)
+    if not m.num_uncap_min:
+        v = max(m.num_min, v)
+    if m.num_int:
+        v = float(round(v))
+    if v != m.num_value:
+        m.num_value = v
+    if (not m.num_uncap_min and not m.num_uncap_max
+            and m.num_max > m.num_min):
+        m.out_min, m.out_max = m.num_min, m.num_max
+    _rt["raw"][key] = v
+    return v, (cur is None or v != cur)
+
+
+def _list_step(m, key, now, min_change, cur):
+    """List: the output is the value of the selected choice."""
+    n = len(m.lst_items)
+    i = m.lst_index
+    if m.lst_ctrl and n:
+        _rate, steps, _dt = _ctrl_events(m.ctl, key, now, "lst")
+        if steps:
+            i += steps
+            i = i % n if m.lst_wrap else max(0, min(n - 1, i))
+    if n:
+        i = max(0, min(n - 1, i))
+        if i != m.lst_index:
+            m.lst_index = i
+    v = m.lst_items[i].value if n else 0.0
+    _rt["raw"][key] = float(i)
+    return v, (cur is None or v != cur)
+
+
 def _step_input(m, key, now, min_change, cur, carrier):
     """Run one input (a mapping, or one half of a Multi-Source) through its
     pipeline: read, dead zone, invert, curve, range, then the transition.
@@ -619,6 +707,10 @@ def _step_input(m, key, now, min_change, cur, carrier):
     Returns None when the input holds its value, else (value, changed)."""
     if m.source == "BUTTON_SET":
         return _set_step(m, key, now, min_change, cur)
+    if m.source == "NUMBER":
+        return _number_step(m, key, now, min_change, cur)
+    if m.source == "LIST":
+        return _list_step(m, key, now, min_change, cur)
     if m.source == "ENCODER" and getattr(m, "hat_mode", "") == "ANGLE":
         return _angle_step(m, key, now, min_change, cur)
     wave = m.source in ("WAVE", "ANIM")
@@ -804,6 +896,8 @@ def _process(m, key, min_change, carrier):
         return _process_multi(m, key, min_change, carrier)
     if m.source == "TRANSFORM":
         return _process_transform(m, key, min_change, carrier)
+    if m.source == "COLOR":
+        return _process_color(m, key, carrier)
     cur = _rt["out"].get(key)
     if cur is None:
         try:
@@ -814,7 +908,11 @@ def _process(m, key, min_change, carrier):
     if res is None or not res[1]:
         return False
     _rt["out"][key] = res[0]
-    carrier[m.name] = res[0]         # plain ID property: no RNA notifier storm
+    if m.source == "NUMBER" and m.num_int:
+        # an Integer goes to drivers as an int, not a float
+        carrier[m.name] = int(max(-2147483647, min(2147483647, res[0])))
+    else:
+        carrier[m.name] = res[0]     # plain ID property: no RNA notifier storm
     return True
 
 
@@ -822,6 +920,7 @@ def _sub_key(key, tag):
     return (key[0], "%s#%s" % (key[1], tag))
 
 
+_COL_ALL = ("R", "G", "B", "H", "S", "V", "L", "A")
 _TR_TAGS = ("SX", "SY", "PX", "PY", "HX", "HY", "R")
 
 
@@ -844,6 +943,79 @@ def _process_transform(m, key, min_change, carrier):
         if cur is None or res[1]:
             _rt["out"][skey] = res[0]
             carrier["%s#%s" % (m.name, tag)] = res[0]
+            changed = True
+    return changed
+
+
+_COLOR_CH = (("cc1", "col_1", "K1"), ("cc2", "col_2", "K2"),
+             ("cc3", "col_3", "K3"), ("cca", "col_alpha", "KA"))
+
+
+def _color_ctrl(m, key, now):
+    """Inputs change the values of a Color Picker: an axis moves its value
+    continuously, a button, hat, pair or encoder steps it. The first value
+    (hue, in HSV and HSL) wraps around."""
+    wrap_first = m.col_model != "RGB"
+    for chn, prop, tag in _COLOR_CH:
+        if tag == "KA" and not m.col_use_alpha:
+            continue
+        rate, steps, dt = _ctrl_events(getattr(m, chn), key, now, tag)
+        if not (rate or steps):
+            continue
+        v = getattr(m, prop) + rate * m.col_speed * dt + steps * m.col_step
+        if prop == "col_1" and wrap_first:
+            v %= 1.0
+        else:
+            v = max(0.0, min(1.0, v))
+        if v != getattr(m, prop):
+            setattr(m, prop, v)
+
+
+def _color_eye(m, key):
+    """Eyedropper: take the colour the controller view last read under the
+    crosshair (unless Hold is on). The view only reads while the element is
+    showing, so the colour is held when it is off screen or on another tab
+    or bank."""
+    if m.col_eye_hold:
+        return
+    rgb = _rt["eye"].get(key)
+    if rgb is None:
+        return
+    from . import colors
+    hint = m.col_1 if m.col_model != "RGB" else None
+    v = colors.from_rgb(m.col_model, *rgb, hue=hint)
+    if (abs(v[0] - m.col_1) > 1e-5 or abs(v[1] - m.col_2) > 1e-5
+            or abs(v[2] - m.col_3) > 1e-5):
+        m.col_1, m.col_2, m.col_3 = v
+
+
+def _color_outputs(m):
+    """[(tag, value)] a Color Picker sends: its three values in its model,
+    and Alpha when that is on."""
+    from . import colors
+    out = list(zip(colors.TAGS[m.col_model],
+                   (m.col_1, m.col_2, m.col_3)))
+    if m.col_use_alpha:
+        out.append(("A", m.col_alpha))
+    return out
+
+
+def _process_color(m, key, carrier):
+    """Color Picker: the colour is stored in the mapping (set in the
+    controller view or by inputs); each value goes to the carrier as
+    "<name>#<tag>" (R G B, H S V or H S L, and A)."""
+    now = time.perf_counter()
+    if m.col_eye:
+        _color_eye(m, key)
+    elif m.col_ctrl:
+        _color_ctrl(m, key, now)
+    changed = False
+    for tag, v in _color_outputs(m):
+        skey = _sub_key(key, tag)
+        cur = _rt["out"].get(skey)
+        if cur is None or abs(v - cur) > 1e-6:
+            _rt["out"][skey] = v
+            carrier["%s#%s" % (m.name, tag)] = v
             changed = True
     return changed
 

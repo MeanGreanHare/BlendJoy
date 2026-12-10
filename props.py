@@ -26,7 +26,8 @@ from .common import (
     _src_of,
     _rt,
 )
-from .common import _guarded, _mapping_devices, _pad_items, _redraw_ui
+from .common import (_advanced, _guarded, _mapping_devices,
+                     _pad_items, _redraw_ui)
 from .icons import _icon_reset
 from .visimages import _vis_fix_update, _vis_image_update, _vis_touch
 from .nicknames import DEFAULT_FORMAT, _clean, _remember
@@ -65,7 +66,7 @@ def _name_update(self, context):
             del carrier[old]
         if (sc.name, old) in _rt["out"]:
             _rt["out"][(sc.name, new)] = _rt["out"].pop((sc.name, old))
-        for tag in ("A", "B") + _TR_TAGS:
+        for tag in ("A", "B") + _TR_TAGS + _COL_EXTRA:
             if (sc.name, old + "#" + tag) in _rt["out"]:
                 _rt["out"][(sc.name, new + "#" + tag)] = _rt["out"].pop(
                     (sc.name, old + "#" + tag))
@@ -171,6 +172,37 @@ def _mute_cfgs_update(self, context):
         _apply_mutes(src)
 
 
+_SRC_NUMBER = {"AXIS": 0, "BUTTON": 1, "HAT_X": 2, "HAT_Y": 3, "WAVE": 4,
+               "BUTTON_PAIR": 5, "ENCODER": 6, "BUTTON_SET": 7,
+               "TRANSFORM": 8, "MULTI": 9, "ANIM": 10, "NUMBER": 11,
+               "LIST": 12, "COLOR": 13}
+_SIMPLE_SOURCES = ("AXIS", "BUTTON", "HAT_X", "HAT_Y")
+_source_cache = []
+
+
+def _source_enum(multi):
+    """The Source dropdown. Each kind keeps the number it has always had, so
+    saved files still read right. In simple mode only Axis, Button and the
+    hats are offered (plus the mapping's current kind, if it is another)."""
+    full = [(k, n, d, "", _SRC_NUMBER[k])
+            for k, n, d in _source_items(multi)]
+    by_num = {it[4]: it for it in full}
+
+    def items(self, context):
+        if _advanced() or _rt.get("src_all"):
+            out = full
+        else:
+            try:
+                cur = int(self.get("source", 0))
+            except (TypeError, ValueError):
+                cur = 0
+            out = [it for it in full
+                   if it[0] in _SIMPLE_SOURCES or it[4] == cur]
+        _source_cache[:] = [out]        # Blender needs the list to persist
+        return out
+    return items
+
+
 def _source_items(multi):
     items = [
         ("AXIS", "Axis", "Analog axis"),
@@ -206,6 +238,18 @@ def _source_items(multi):
              "generator: always, while a button is held, toggled, or once "
              "per press"))
         items.append(
+            ("NUMBER", "Number",
+             "A number you type, step with arrows, drag, or change with "
+             "any input"))
+        items.append(
+            ("LIST", "List",
+             "A list of choices, each with its own value and name; step "
+             "through it with a button or hat"))
+        items.append(
+            ("COLOR", "Color Picker",
+             "A colour (RGB, HSV or HSL) with several outputs, picked in "
+             "the controller view or changed with inputs"))
+        items.append(
             ("MULTI", "Multi-Source",
              "Read two inputs at the same time, each with its own settings, "
              "and combine them"))
@@ -223,7 +267,7 @@ def _input_annotations(multi):
                                         "input reads nothing until you "
                                         "Learn or set it"),
         "source": EnumProperty(
-            name="Source", items=_source_items(multi), default="AXIS",
+            name="Source", items=_source_enum(multi),
             update=_source_update),
         "index": IntProperty(name="Index", min=0, default=1,
                             description="Axis, button or hat number, from 1. "
@@ -458,6 +502,16 @@ def _input_annotations(multi):
     }
 
 
+class JOYDRIVER_ListItem(PropertyGroup):
+    """One choice of a List mapping."""
+    alias: StringProperty(
+        name="Name", update=lambda s, c: _redraw_ui(),
+        description="What the list shows for this choice")
+    value: FloatProperty(
+        name="Value", update=lambda s, c: _redraw_ui(),
+        description="The output while this choice is selected")
+
+
 class JOYDRIVER_SubInput(PropertyGroup):
     """One half of a Multi-Source mapping: a complete input of its own."""
     __annotations__ = _input_annotations(False)
@@ -541,6 +595,7 @@ class JOYDRIVER_SetButton(PropertyGroup):
                     "mapping's output units)")
 
 
+_COL_EXTRA = ("G", "H", "S", "V", "L")   # colour outputs besides R, B, A
 _TR_TAGS = ("SX", "SY", "PX", "PY", "HX", "HY", "R")
 _TR_LABELS = {"SX": "Scale X", "SY": "Scale Y", "PX": "Position X",
               "PY": "Position Y", "HX": "Shear X", "HY": "Shear Y",
@@ -624,6 +679,176 @@ def _mapping_annotations():
 
 def _anim_touch(self, context):
     _redraw_ui()
+
+
+def _num_update(self, context):
+    """Keep a Number inside its limits, and an integer a whole number."""
+    v = self.num_value
+    if not self.num_uncap_max:
+        v = min(self.num_max, v)
+    if not self.num_uncap_min:
+        v = max(self.num_min, v)
+    if self.num_int:
+        v = float(round(v))
+    if v != self.num_value:
+        self.num_value = v
+    _redraw_ui()
+
+
+def _list_update(self, context):
+    n = len(self.lst_items)
+    if n and not 0 <= self.lst_index < n:
+        self.lst_index = max(0, min(n - 1, self.lst_index))
+    _redraw_ui()
+
+
+def _ctl_update(self, context):
+    """First time a controller input is wanted: it reads a real input."""
+    if not self.ctl_init:
+        self.ctl_init = True
+        self.ctl.virtual = False
+        self.ctl.deadzone = 0.05
+        self.ctl.device = self.ctl.index = 1
+    _redraw_ui()
+
+
+def _number_annotations():
+    return {
+        "num_value": FloatProperty(
+            name="Number", default=0.0, update=_num_update,
+            description="The current number"),
+        "num_int": BoolProperty(
+            name="Integer", default=False, update=_num_update,
+            description="An integer (a whole number): it is rounded and "
+                        "sent to drivers as an integer, not a float"),
+        "num_uncap_max": BoolProperty(
+            name="Unlimited Maximum", default=True, update=_num_update,
+            description="Locked keeps the number at or below Maximum; "
+                        "unlocked removes that limit"),
+        "num_uncap_min": BoolProperty(
+            name="Unlimited Minimum", default=True, update=_num_update,
+            description="Locked keeps the number at or above Minimum; "
+                        "unlocked removes that limit"),
+        "num_min": FloatProperty(name="Output Min", default=0.0,
+                                 update=_num_update),
+        "num_max": FloatProperty(name="Output Max", default=100.0,
+                                 update=_num_update),
+        "num_default": FloatProperty(
+            name="Default", default=0.0, update=_redraw_cb,
+            description="Where a middle-click in the controller view "
+                        "returns the number to"),
+
+        "num_step": FloatProperty(
+            name="Step", default=1.0, min=0.000001, update=_redraw_cb,
+            description="How much an arrow, a button press or an encoder "
+                        "tick changes the number"),
+        "num_drag": FloatProperty(
+            name="Drag Speed", default=1.0, min=0.0, update=_redraw_cb,
+            description="How much the number changes for each 10 pixels "
+                        "dragged left or right"),
+        "num_ctrl": BoolProperty(
+            name="Control with an Input", default=False,
+            update=_ctl_update,
+            description="An axis changes the number continuously; a "
+                        "button, hat, button pair or encoder steps it"),
+        "num_speed": FloatProperty(
+            name="Axis Speed", default=10.0, min=0.0, update=_redraw_cb,
+            description="How fast a fully pushed axis changes the number, "
+                        "in units per second"),
+        "ctl": PointerProperty(type=JOYDRIVER_TChan),
+        "ctl_init": BoolProperty(options={"HIDDEN"}, default=False),
+        "lst_items": CollectionProperty(type=JOYDRIVER_ListItem),
+        "lst_index": IntProperty(name="Choice", default=0, min=0,
+                                 update=_list_update),
+        "lst_active": IntProperty(options={"HIDDEN"}, default=0, min=0),
+        "lst_wrap": BoolProperty(
+            name="Wrap Around", default=True, update=_redraw_cb,
+            description="Going past the last choice goes to the first"),
+        "lst_ctrl": BoolProperty(
+            name="Control with an Input", default=False,
+            update=_ctl_update,
+            description="A button or hat steps through the list"),
+    }
+
+
+def _redraw_cb(self, context):
+    _redraw_ui()
+
+
+def _col_model_update(self, context):
+    """Switching model keeps the same colour: convert the three values."""
+    from . import colors
+    cur, new = self.col_cur, self.col_model
+    if cur != new:
+        hue = self.col_1 if cur != "RGB" else None
+        v = colors.convert(cur, new, (self.col_1, self.col_2, self.col_3),
+                           hue)
+        self.col_cur = new
+        self.col_1, self.col_2, self.col_3 = v
+    _redraw_ui()
+
+
+def _cc_update(self, context):
+    """First time inputs are wanted for a colour: each channel reads a
+    real input (not yet learned)."""
+    if not self.cc_init:
+        self.cc_init = True
+        for t in ("cc1", "cc2", "cc3", "cca"):
+            ch = getattr(self, t)
+            ch.virtual = False
+            ch.deadzone = 0.05
+            ch.device = ch.index = 1
+    _redraw_ui()
+
+
+def _color_annotations():
+    """The settings of a Color Picker mapping."""
+    d = {
+        "col_model": EnumProperty(
+            name="Model", update=_col_model_update, default="RGB",
+            items=[("RGB", "RGB", "Red, Green, Blue", "", 0),
+                   ("HSV", "HSV", "Hue, Saturation, Value", "", 1),
+                   ("HSL", "HSL", "Hue, Saturation, Lightness", "", 2)],
+            description="The values this colour is kept and sent in"),
+        "col_cur": StringProperty(options={"HIDDEN"}, default="RGB"),
+        "col_1": FloatProperty(name="First", default=1.0, min=0.0, max=1.0,
+                               update=_redraw_cb),
+        "col_2": FloatProperty(name="Second", default=0.5, min=0.0, max=1.0,
+                               update=_redraw_cb),
+        "col_3": FloatProperty(name="Third", default=0.0, min=0.0, max=1.0,
+                               update=_redraw_cb),
+        "col_alpha": FloatProperty(name="Alpha", default=1.0, min=0.0,
+                                   max=1.0, update=_redraw_cb),
+        "col_use_alpha": BoolProperty(
+            name="Alpha Output", default=False, update=_redraw_cb,
+            description="Also send an Alpha value (path ...#A)"),
+        "col_step": FloatProperty(
+            name="Step", default=0.05, min=0.0001, max=1.0,
+            update=_redraw_cb,
+            description="How much a button press or encoder tick changes "
+                        "a value"),
+        "col_speed": FloatProperty(
+            name="Axis Speed", default=0.5, min=0.0, update=_redraw_cb,
+            description="How fast a fully pushed axis changes a value, as a "
+                        "part of its full range per second"),
+        "col_ctrl": BoolProperty(
+            name="Control with Inputs", default=False, update=_cc_update,
+            description="Give each value an input of its own"),
+        "cc_init": BoolProperty(options={"HIDDEN"}, default=False),
+        "col_eye": BoolProperty(
+            name="Eyedropper", default=False, update=_redraw_cb,
+            description="The colour is read from the controller view, "
+                        "under the crosshair of this mapping's element, "
+                        "instead of being picked or set by inputs"),
+        "col_eye_hold": BoolProperty(
+            name="Hold", default=False, update=_redraw_cb,
+            description="Stop reading and keep the last colour. It also "
+                        "holds by itself while the element is off screen "
+                        "or on a tab or in a bank that is not showing"),
+    }
+    for t in ("cc1", "cc2", "cc3", "cca"):
+        d[t] = PointerProperty(type=JOYDRIVER_TChan)
+    return d
 
 
 def _anim_annotations():
@@ -714,6 +939,8 @@ def _anim_annotations():
 def _mapping_annotations_base():
     return {
         **_anim_annotations(),
+        **_number_annotations(),
+        **_color_annotations(),
         "bset": CollectionProperty(type=JOYDRIVER_SetButton),
         "set_count": IntProperty(
             name="Buttons", min=1, max=64, default=4,
@@ -1899,6 +2126,56 @@ class JOYDRIVER_VElem(PropertyGroup):
         name="Fit Text", default=True, update=_vis_touch,
         description="Size the text to the box (or the input element), with "
                     "a margin, instead of using the Size setting")
+    col_view: EnumProperty(
+        name="Look", default="SIMPLE", update=_vis_touch,
+        items=[("WHEEL", "Wheel", "A colour wheel; Shift+drag changes the "
+                "value", "", 0),
+               ("SIMPLE", "Simple", "A colour wheel with a value strip and "
+                "a swatch", "", 1),
+               ("BARS", "Bars", "One bar for each value: click or pull", "",
+                2),
+               ("ADVANCED", "Advanced", "Wheel, value strip, bars with "
+                "RGB / HSV / HSL tabs, and a hex field", "", 3)],
+        description="How a Color Picker element looks and is used")
+    col_tab: EnumProperty(
+        name="Bars", default="RGB", update=_vis_touch,
+        items=[("RGB", "RGB", "", "", 0), ("HSV", "HSV", "", "", 1),
+               ("HSL", "HSL", "", "", 2)],
+        description="Which values the bars of the Advanced look show")
+    eye_home_set: BoolProperty(options={"HIDDEN"}, default=False)
+    eye_hx: FloatProperty(options={"HIDDEN"})
+    eye_hy: FloatProperty(options={"HIDDEN"})
+    eye_unlimited: BoolProperty(
+        name="Unlimited", default=True, update=_vis_touch,
+        description="The Eyedropper can be dragged anywhere. Off: it can "
+                    "only travel the distances below from its home")
+    eye_l: FloatProperty(name="Left", default=200.0, min=0.0,
+                         update=_vis_touch,
+                         description="How far left of home it can go")
+    eye_r: FloatProperty(name="Right", default=200.0, min=0.0,
+                         update=_vis_touch,
+                         description="How far right of home it can go")
+    eye_u: FloatProperty(name="Up", default=200.0, min=0.0,
+                         update=_vis_touch,
+                         description="How far above home it can go")
+    eye_d: FloatProperty(name="Down", default=200.0, min=0.0,
+                         update=_vis_touch,
+                         description="How far below home it can go")
+    eye_lock_pic: BoolProperty(
+        name="Lock to Picture", default=False, update=_vis_touch,
+        description="Keep the crosshair inside one picture element and read "
+                    "colours from that picture only")
+    eye_pic_eid: IntProperty(options={"HIDDEN"})
+    eye_hide_box: BoolProperty(
+        name="Hide Boundary", default=False, update=_vis_touch,
+        description="Show only the circle: no background, bars or fields "
+                    "(the label has its own switch)")
+    eye_tol: FloatProperty(
+        name="Tolerance", default=0.0, min=0.0, max=100.0,
+        update=_vis_touch,
+        description="Radius, in view units, of the circle the Eyedropper "
+                    "averages the colour over. 0 reads the single pixel "
+                    "under the crosshair")
     layers: CollectionProperty(type=JOYDRIVER_VLayer)
     active_layer: IntProperty(options={"HIDDEN"})
 
@@ -2082,6 +2359,7 @@ class JOYDRIVER_Settings(PropertyGroup):
                     "that of a collection")
     elem_bank_mig: BoolProperty(default=False, options={"HIDDEN"})
     wave_toggle_mig: BoolProperty(default=False, options={"HIDDEN"})
+    num_mig: BoolProperty(default=False, options={"HIDDEN"})
     bank_list_index: IntProperty(default=0, min=0, options={"HIDDEN"},
                                  update=lambda self, ctx: _bank_list_update(self))
     bank_all_label: StringProperty(

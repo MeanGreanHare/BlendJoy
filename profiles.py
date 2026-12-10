@@ -9,7 +9,7 @@ import time
 
 import bpy
 
-from .common import _pad_items, _redraw_ui, _rt, _scope
+from .common import _pad_items, _redraw_ui, _rt, _scope, _set_any
 from .drivers import _new_mapping
 
 
@@ -38,7 +38,14 @@ _PROFILE_FIELDS = ("name", "icon_path", "source", "index", "adv_input", "src2", 
                    "wave_amp_src", "set_mode",
                    "anim_gate", "anim_loop", "anim_stop", "anim_end",
                    "anim_speed", "anim_speed_src", "anim_custom_range",
-                   "anim_start", "anim_end_frame", "anim_slot")
+                   "anim_start", "anim_end_frame", "anim_slot",
+                   "num_min", "num_max", "num_uncap_min", "num_uncap_max", "num_int",
+                   "num_default", "num_step",
+                   "num_drag", "num_speed", "num_ctrl", "num_value",
+                   "lst_wrap", "lst_ctrl", "lst_index",
+                   "col_model", "col_cur", "col_1", "col_2", "col_3",
+                   "col_alpha", "col_use_alpha", "col_step", "col_speed",
+                   "col_ctrl", "col_eye", "col_eye_hold")
 
 
 # The settings of one input (a Multi-Source mapping stores two of these).
@@ -65,7 +72,7 @@ def _apply_sub(sub, d, idx):
     for f in _INPUT_FIELDS:
         if f in d:
             try:
-                setattr(sub, f, d[f])
+                _set_any(sub, f, d[f])
             except (TypeError, ValueError):
                 pass
     if d.get("device_here", True):
@@ -79,6 +86,9 @@ def _apply_sub(sub, d, idx):
 
 
 _TAGS = ("SX", "SY", "PX", "PY", "HX", "HY", "R")
+
+
+_CC_NAMES = ("cc1", "cc2", "cc3", "cca")
 
 
 def _tchan(m, tag):
@@ -106,6 +116,18 @@ def _belongs_to(m, idx):
         return m.wave_gate != "ALWAYS" and m.device == idx
     if m.source == "ANIM":
         return m.anim_gate != "ALWAYS" and m.device == idx
+    if m.source in ("NUMBER", "LIST"):
+        if not (m.num_ctrl if m.source == "NUMBER" else m.lst_ctrl):
+            return False
+        return (m.ctl.device == idx or (
+            m.ctl.source in ("BUTTON_PAIR", "ENCODER")
+            and m.ctl.device2 == idx))
+    if m.source == "COLOR":
+        if not m.col_ctrl:
+            return False
+        return any(getattr(m, c).device == idx or (
+            getattr(m, c).source in ("BUTTON_PAIR", "ENCODER")
+            and getattr(m, c).device2 == idx) for c in _CC_NAMES)
     if m.source in ("BUTTON_PAIR", "ENCODER"):
         return idx in (m.device, m.device2)
     if m.source == "BUTTON_SET":
@@ -414,7 +436,13 @@ def _build_profile(s, idx, label):
                      if m.source == "TRANSFORM" else {}),
              "bset": [{"here": b.device == idx, "device": b.device,
                        "index": b.index, "value": b.value}
-                      for b in m.bset]}
+                      for b in m.bset],
+             "ctl": (_tchan_dict(m.ctl, idx)
+                     if m.source in ("NUMBER", "LIST") else {}),
+             "cch": ({c: _tchan_dict(getattr(m, c), idx) for c in _CC_NAMES}
+                     if m.source == "COLOR" else {}),
+             "lst_items": [{"alias": it.alias, "value": it.value}
+                           for it in m.lst_items]}
             for m in s.mappings if _belongs_to(m, idx)]
     if not maps:
         return None
@@ -603,7 +631,7 @@ def _apply_profile(s, stem, idx, preset=False):
             if f == "name" or f not in entry:
                 continue
             try:
-                setattr(m, f, entry[f])
+                _set_any(m, f, entry[f])
             except (TypeError, ValueError):
                 pass
         if m.source == "WAVE" and "wave_gate_button" in entry:
@@ -640,6 +668,42 @@ def _apply_profile(s, stem, idx, preset=False):
                     d.get("device2", 0))
                 ch.index2 = int(d.get("index2", 0))
                 ch.step_mig = ch.rest_mig = True
+        if isinstance(entry.get("ctl"), dict) and entry["ctl"]:
+            d = entry["ctl"]
+            m.ctl_init = True
+            ch = m.ctl
+            ch.virtual = bool(d.get("virtual", False))
+            _apply_sub(ch, d, idx)
+            ch.device2 = idx if d.get("device2_same", True) else int(
+                d.get("device2", 0))
+            ch.index2 = int(d.get("index2", 0))
+            ch.step_mig = ch.rest_mig = True
+        if isinstance(entry.get("cch"), dict) and entry["cch"]:
+            m.cc_init = True
+            for c in _CC_NAMES:
+                d = entry["cch"].get(c)
+                if not isinstance(d, dict):
+                    continue
+                ch = getattr(m, c)
+                ch.virtual = bool(d.get("virtual", False))
+                _apply_sub(ch, d, idx)
+                ch.device2 = idx if d.get("device2_same", True) else int(
+                    d.get("device2", 0))
+                ch.index2 = int(d.get("index2", 0))
+                ch.step_mig = ch.rest_mig = True
+        if isinstance(entry.get("lst_items"), list):
+            m.lst_items.clear()
+            for d in entry["lst_items"]:
+                try:
+                    it = m.lst_items.add()
+                    it.alias = str(d.get("alias", ""))
+                    it.value = float(d.get("value", 0.0))
+                except (TypeError, ValueError, AttributeError):
+                    pass
+            try:
+                m.lst_index = int(entry.get("lst_index", 0))
+            except (TypeError, ValueError):
+                pass
         if isinstance(entry.get("bset"), list):
             m.set_count = max(1, min(64, len(entry["bset"])))
             for b, d in zip(m.bset, entry["bset"]):

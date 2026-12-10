@@ -49,7 +49,7 @@ from .profiles import (
     _read_profiles,
     _safe_filename,
 )
-from .processing import _return_origin, _tr_chan, _TR_TAGS
+from .processing import _return_origin, _tr_chan, _TR_TAGS, _COL_ALL
 from .props import _ACTION_KINDS, _TR_LABELS
 from .drivers import (
     _copy_config,
@@ -69,6 +69,9 @@ def _pick_ok(stem):
     """Is this profile choice a real profile (not "(no profiles)" or a
     placeholder that keeps the list long enough)?"""
     return bool(stem) and stem != "NONE" and not stem.startswith("NONE:")
+
+
+_COLOR_SIDES = {"K1": "cc1", "K2": "cc2", "K3": "cc3", "KA": "cca"}
 
 
 class JOYDRIVER_OT_install_pygame(Operator):
@@ -694,8 +697,12 @@ class JOYDRIVER_OT_learn(Operator):
             if m.learning2:
                 context.scene.joydriver.enabled = True
             return {"FINISHED"}
-        if m.source == "TRANSFORM" and self.side in _TR_TAGS:
-            ch = _tr_chan(m, self.side)
+        if ((m.source == "TRANSFORM" and self.side in _TR_TAGS)
+                or (m.source in ("NUMBER", "LIST") and self.side == "CTL")
+                or (m.source == "COLOR" and self.side in _COLOR_SIDES)):
+            ch = (m.ctl if self.side == "CTL" else
+                  getattr(m, _COLOR_SIDES[self.side])
+                  if m.source == "COLOR" else _tr_chan(m, self.side))
             if getattr(ch, "virtual", False):
                 self.report({"INFO"}, "That channel is virtual: turn off "
                             "Virtual to give it a controller input")
@@ -805,9 +812,11 @@ class JOYDRIVER_OT_drive_property(Operator):
             return {"CANCELLED"}
         base = self.mapping.split("#")[0] if self.mapping else ""
         named = s.mappings.get(base) if base else None
-        if named is not None and "#" in self.mapping and (
-                named.source != "TRANSFORM"
-                or self.mapping.split("#")[1] not in _TR_TAGS):
+        if named is not None and "#" in self.mapping and not (
+                (named.source == "TRANSFORM"
+                 and self.mapping.split("#")[1] in _TR_TAGS)
+                or (named.source == "COLOR"
+                    and self.mapping.split("#")[1] in _COL_ALL)):
             named = None
         if sc.linked and named is None:
             if not s.mappings:
@@ -1537,6 +1546,18 @@ def _context_menu(self, context):
                     JOYDRIVER_OT_copy_mapping_driver.bl_idname,
                     text="Copy as New Joystick Driver: %s (%s)" % (
                         _TR_LABELS[tag], bp.name), icon="DRIVER")
+                op.mapping = "%s#%s" % (bp.name, tag)
+                op.owner = owner.name_full if \
+                    owner.rna_type.identifier == "Collection" else ""
+        if bp.source == "COLOR":
+            from . import colors, colorview
+            colorview.menu_items(self.layout, bp.name)
+            for tag in colors.TAGS[bp.col_model] + (
+                    ("A",) if bp.col_use_alpha else ()):
+                op = self.layout.operator(
+                    JOYDRIVER_OT_copy_mapping_driver.bl_idname,
+                    text="Copy as New Joystick Driver: %s (%s)" % (
+                        colors.NAMES[tag], bp.name), icon="DRIVER")
                 op.mapping = "%s#%s" % (bp.name, tag)
                 op.owner = owner.name_full if \
                     owner.rna_type.identifier == "Collection" else ""

@@ -35,7 +35,7 @@ import sys
 # again, so reload them (lowest layer first) to pick up code changes.
 _SUBMODULES = ("common", "icons", "visimages", "linuxinput", "midiinput", "drivers", "profiles", "nicknames", "devices",
                "processing",
-               "banks", "bankio", "keying", "migrations", "props", "visual", "tick",
+               "banks", "bankio", "keying", "migrations", "props", "colors", "zoomview", "widgets", "colorview", "visual", "tick",
                "operators", "ui")
 for _name in _SUBMODULES:
     _mod = sys.modules.get("%s.%s" % (__name__, _name))
@@ -62,6 +62,7 @@ from .props import (
     JOYDRIVER_Nick,
     JOYDRIVER_SetButton,
     JOYDRIVER_Settings,
+    JOYDRIVER_ListItem,
     JOYDRIVER_SubInput,
     JOYDRIVER_TChan,
     JOYDRIVER_VCell,
@@ -142,6 +143,7 @@ from .ui import (
     JOYDRIVER_PT_monitor,
     JOYDRIVER_PT_profiles,
     JOYDRIVER_UL_banks,
+    JOYDRIVER_UL_list_items,
     JOYDRIVER_UL_actions,
     JOYDRIVER_UL_action_banks,
     JOYDRIVER_UL_jump_frames,
@@ -156,6 +158,7 @@ from .visual import _visual_classes, register_visual, unregister_visual
 # --------------------------------------------------------------------------
 
 _classes = (
+    JOYDRIVER_ListItem,
     JOYDRIVER_SubInput,
     JOYDRIVER_TChan,
     JOYDRIVER_SetButton,
@@ -234,6 +237,7 @@ _classes = (
     JOYDRIVER_OT_key_driven,
     JOYDRIVER_OT_record_toggle,
     JOYDRIVER_UL_banks,
+    JOYDRIVER_UL_list_items,
     JOYDRIVER_UL_actions,
     JOYDRIVER_UL_viewmaps,
     JOYDRIVER_UL_viewmap_banks,
@@ -278,6 +282,8 @@ def _on_load(*_args):
     _rt["pickup"] = {}
     _rt["wave"] = {}
     _rt["anim"] = {}
+    _rt["ctrl"] = {}
+    _rt["eye"] = {}
     _rt["ramp"] = {}
 
 

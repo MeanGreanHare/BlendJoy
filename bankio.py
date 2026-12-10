@@ -15,7 +15,7 @@ import os
 import bpy
 
 from .bankmask import MAX_BANKS, inverted, is_on, off_banks
-from .common import _bank_name, _eff_source, _rt
+from .common import _bank_name, _eff_source, _rt, _set_any
 from .drivers import _new_mapping
 
 FORMAT = "blendjoy-bank"
@@ -89,7 +89,7 @@ def _load(pg, d, skip=_SKIP):
                 v = set(v)
             elif isinstance(v, list):
                 v = tuple(v)
-            setattr(pg, pid, v)
+            _set_any(pg, pid, v)
         except (TypeError, ValueError, AttributeError, RuntimeError,
                 KeyError):
             pass

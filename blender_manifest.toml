@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "blendjoy"
-version = "0.18.0"
+version = "0.22.9"
 name = "BlendJoy"
 tagline = "Map controllers and MIDI devices to drivers, with a visual controller view"
 maintainer = "Critter Smoothie"

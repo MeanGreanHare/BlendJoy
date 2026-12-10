@@ -2,7 +2,7 @@
 """BlendJoy: bank switching."""
 
 from .drivers import _duplicate_mapping
-from .common import (_BANK_COLORS, MAX_BANKS, _eff_source, _redraw_ui, _rt,
+from .common import (_advanced, _BANK_COLORS, MAX_BANKS, _eff_source, _redraw_ui, _rt,
                      _zero)
 from .devices import _detect_button, _virt_down
 from .keying import _apply_mutes
@@ -11,6 +11,8 @@ from .keying import _apply_mutes
 def _set_bank(sc, new):
     """Make `new` the active bank for scene `sc`."""
     s = sc.joydriver
+    if not _advanced():
+        new = 0                                 # simple mode: Bank 0 only
     new = max(0, min(max(1, s.bank_count), int(new)))   # 0 is All
     if new == s.active_bank:
         return

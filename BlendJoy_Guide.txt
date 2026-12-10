@@ -2624,3 +2624,267 @@ generator, from a button (Device and Index), or by itself.
 
 Wave generators now start in Toggle with Button. Waves made before this
 update keep the Run setting they had.
+
+
+Version 0.19.0: Advanced Mode
+-----------------------------
+Preferences > Add-ons > BlendJoy has a new "Advanced Mode" checkbox. It is
+off by default, so new users see only the basics.
+
+Off:
+  * Hidden: Collections and Banks (in the main panel), Command Mappings,
+    Viewport Mappings and Controller Profiles. Collection selection is
+    locked to the Scene, and the active bank is locked to Bank 0 (so every
+    mapping works). Command and viewport mappings do not run, and bank
+    switch buttons do nothing.
+  * Driver Mappings stay. The mapping's Bank dropdown is hidden, and the
+    Source list offers Axis, Button, Hat X and Hat Y (a mapping that already
+    uses another kind keeps it and still shows it).
+  * Controller View: the Tabs and Banks panel, the tab strip and the bank
+    chips are hidden. The element settings hide Bank, Parent and Shape.
+    Show Divider is always on and Split Segments is off. Vertical split
+    stays. Opening the view tries to show the BlendJoy sidebar tab.
+On: everything works as before.
+
+Nothing is deleted when the box is unchecked. Banks, collections and
+commands that were set up come back when it is checked again.
+
+Fix: in 0.18.0 the new Animation source took the saved number of
+Multi-Source, so Multi-Source mappings in .blend files saved by older
+versions opened as Animation mappings. Every Source now keeps a fixed
+number, and Multi-Source reads correctly again.
+
+
+Version 0.20.0: Number and List mappings (Advanced Mode)
+--------------------------------------------------------
+Two new Sources, shown only in Advanced Mode. Place them on a layout with
+the "Place on Layout" button beside the mapping, like any other mapping.
+
+Number
+  * Output: the number itself. Whole Numbers rounds it. Limit Range keeps it
+    between Minimum and Maximum; off, it is unlimited.
+  * In a locked layout (or with Alt+click): click the arrows at the ends to
+    step it (Step), drag left or right on the number (Drag Speed is the
+    change per 10 pixels, and the element does not move), or click the
+    number without dragging to type a value. Esc cancels a drag.
+  * Control with an Input: pick any kind of input. An axis changes the
+    number continuously (Axis Speed, in units per second). A button, hat,
+    button pair or encoder steps it by Step; a held button repeats.
+List
+  * Add choices with +. Each has a Name (the alias shown in the layout) and
+    a Value (what the mapping outputs while it is selected).
+  * In a locked layout, click the element to open the list and pick one.
+  * Control with an Input: a button, hat, button pair or encoder steps
+    through the list; Wrap Around goes from the last choice to the first.
+
+
+Version 0.20.1: Number and List in profiles, new look
+-----------------------------------------------------
+  * Controller profiles now save Number and List mappings: their settings,
+    the List's choices and the controller input. A Number or List belongs
+    to a controller's profile only when "Control with an Input" is on and
+    that input is on the controller.
+  * A Number looks like a Blender number field: rounded, with an arrow
+    button at each end. With Limit Range on, a bar in the element's
+    Positive color shows where the value sits between the limits. The label
+    (Show Label) sits on the left of the field and the value on the right.
+  * A List looks like a dropdown: its choice on the left and a button with
+    a down arrow on the right.
+
+
+Version 0.20.2: Number and List refinements
+-------------------------------------------
+Number
+  * "Whole Numbers" is now "Integer". An Integer is rounded and is sent to
+    drivers as an integer (not a float). A float shows the number of
+    decimal places set by the element's Decimals field; an Integer has none.
+  * The limits work like Output Max and Output Min of other mappings: both
+    fields are always shown, each with its own lock (locked keeps the number
+    inside that limit, unlocked removes it), and Default sits between them.
+    A Number saved with the old single Limit Range switch keeps both limits.
+  * Middle-click in the controller view returns the number to Default (tick
+    "Middle-click return" in the element's settings).
+  * Click the number (without dragging) and type the new value in the
+    element itself. The first key replaces the old value. Enter or a click
+    outside accepts it, Esc cancels. Only number characters are accepted.
+Number and List elements
+  * The label and the value (or the chosen entry) are on separate lines. For
+    a List, Show Value adds a third line with the choice's value.
+  * Fit Text sizes the lines to the element; off, they use the normal size.
+  * New Number and List elements are taller (two or three lines).
+
+
+Version 0.21.0: Color Picker
+----------------------------
+Advanced Mode only. Choose Source > Color Picker for a mapping.
+Fit Text (Number and List elements)
+  * The text now fills the element: it was being measured against the
+    element's size at 100% zoom and with a large margin. It now uses the
+    element's size on screen with a small margin.
+The mapping
+  * The colour is kept in a model you choose: RGB, HSV or HSL. Changing the
+    model keeps the same colour. Every value runs 0 to 1 (hue too).
+  * Each value is a driver variable of its own: "<name>#R", "#G", "#B", or
+    "#H", "#S", "#V", or "#H", "#S", "#L". Alpha Output adds "#A". The panel
+    shows each path with a copy button, and right-clicking the mapping offers
+    "Copy as New Joystick Driver" for each value.
+  * Control with Inputs gives each value an input of its own: an axis
+    changes it continuously (Axis Speed), a button, hat, button pair or
+    encoder steps it (Step). Hue wraps around; the other values stop at 0
+    and 1. Inputs go into controller profiles like those of a Number.
+The element (Look in the element's settings)
+  * Wheel: a colour wheel (hue around, saturation from the centre). Shift+drag
+    changes the value (brightness).
+  * Simple: wheel, a value strip beside it and a swatch below.
+  * Bars: one bar for each value (and Alpha); click or pull a bar.
+  * Advanced: wheel and value strip, RGB / HSV / HSL tabs that choose what
+    the bars edit, bars, a swatch and a hex field (click it and type).
+  * Like other elements, they work when the layout is locked, the element is
+    locked, or with Alt+click. Esc during a drag puts the colour back.
+  * The picker only changes the colour; the output model stays the one you
+    chose in the mapping, whichever tab is showing.
+Not in this version
+  * The Linear / Perceptual switch of Blender's own picker, and the
+    Eyedropper element (planned for 0.22.0).
+
+
+Version 0.22.0: Eyedropper
+--------------------------
+Advanced Mode only. Fit Text now keeps 5 pixels from the edges.
+Making one
+  * In a Color Picker mapping, tick Eyedropper. Its element then looks like
+    the Simple, Advanced or Wheel picker, but the circle is empty and has a
+    crosshair. (The Bars look shows the Simple one: an Eyedropper needs its
+    circle.) The mapping's colour, and so its driver variables, is the
+    colour under the middle of the crosshair. Inputs and picking do not
+    apply to it.
+Using it
+  * Drag the element anywhere in a locked layout (or with Alt+click). In an
+    unlocked layout it moves like any other element.
+  * What it reads is the controller view of its own tab, drawn without
+    the Eyedropper elements. The colour is what you see on screen.
+  * Hold (the || button on the element, or the Hold box) stops reading and
+    keeps the last colour. It also holds by itself while the element is off
+    the screen, or on a tab or in a bank that is not showing, and starts
+    reading again when it is back.
+  * The home button (the little house) and middle-click send it back home.
+    Home is where it was first dragged from; Set Home Here changes it.
+  * Travel Limits: Unlimited by default. Untick it to give how far it may
+    go left, right, up and down from home.
+  * Lock to Picture: choose a picture element of the same tab. The crosshair
+    stays inside that picture and reads from that picture only.
+Notes
+  * It reads the view as drawn, so it is slowed a little by a very busy
+    tab. If the view cannot be read, a message shows in the view and the
+    Eyedropper keeps its last colour.
+  * The Eyedropper cannot read from a different tab.
+
+
+Version 0.22.1: Eyedropper fixes
+--------------------------------
+  * Lock to Picture lists the Image elements of the tab (it was looking for
+    elements that already had an id, so it found none).
+  * The Eyedropper now reads what is beneath it. It was leaving itself in
+    the picture it read, so it covered everything drawn before it.
+  * The circle is see-through. Its rim and the crosshair are drawn as a
+    negative of what is behind them, and the crosshair has a gap in the
+    middle, where the colour is read.
+
+
+Version 0.22.2: Eyedropper circle, Wheel look, hex copy and paste
+------------------------------------------------------------------
+  * The circle of an Eyedropper is now a real window: the element's own
+    background is cut out where the circle is, so what is behind shows.
+  * The Wheel look has a colour swatch below it, like the Simple look, and
+    no value strip (Shift+drag still changes the value).
+  * Right-click a Color Picker (its row in the mapping list, one of its
+    settings, or its element in the controller view) for Copy Hex and Paste
+    Hex. They copy and set the colour as a code like #FF8000 (not a
+    driver). An Eyedropper cannot be pasted into: it reads the view.
+
+
+Version 0.22.3: more zoom, hex alpha, a steadier Eyedropper
+-----------------------------------------------------------
+  * Zoom: the editor stops zooming in at about 2.3x. In the controller view
+    the mouse wheel now carries on past that (up to 64 times more), zooming
+    about the pointer. Zooming out first undoes the extra zoom, then the
+    editor's own zoom takes over. Home (View All) also resets it. The first
+    wheel step at the editor's limit is spent by the editor; the next ones
+    zoom further.
+  * Paste Hex ignores an alpha at the end of the code (#RRGGBBAA or #RGBA).
+  * An Eyedropper now reads the colour only when you move it with the
+    cursor (dragging it, or sending it home), and keeps its value otherwise.
+    Zooming, panning, changes in what is behind it, or switching tab and
+    bank do not make it read again.
+
+
+Version 0.22.4: Eyedropper crosshair and Tolerance
+--------------------------------------------------
+  * The gap in the middle of the crosshair is much smaller and the lines
+    are thinner.
+  * Tolerance (in the Eyedropper's element settings): the radius, in view
+    units, of the circle the colour is averaged over. 0 is pixel-perfect:
+    the one screen pixel under the crosshair. Above 0, a thin circle shows
+    the area, the gap grows to keep it clear, and the colour is the mean of
+    the pixels inside it.
+
+
+Version 0.22.5: Eyedropper in unlocked layouts, wheel colours, zoom
+-------------------------------------------------------------------
+  * An Eyedropper also reads when you move it with the mouse in an unlocked
+    layout (moving, resizing or rotating it, or a group it is in). Zooming
+    and panning still do not make it read.
+  * The colour wheel is dimmed by the value in its own colours, between a
+    quarter and full brightness, instead of with a black layer over it, so
+    it can no longer turn solid black.
+  * Extra zoom: the limit is raised to x2000 and, while it is in use, the
+    view shows "Extra zoom xN" (with "(maximum)" at the limit), so you can
+    see where it stops.
+
+
+Version 0.22.6: a smoother Eyedropper
+-------------------------------------
+  * The Eyedropper's background was cut around the circle in thin bands,
+    which gave it stepped edges. It is now built as smooth triangles with a
+    round hole, so the outline and the hole stay clean at any zoom.
+  * The crosshair is drawn in screen space: its lines are always one pixel
+    wide and the gap in the middle is always three pixels (plus the
+    Tolerance radius), at any zoom. It is still a negative of what is
+    behind it.
+  * The colour preview bar is gone from the Eyedropper. Instead the ring
+    around the hole is thicker and shows the colour it holds.
+
+
+Version 0.22.7: Eyedropper buttons and boundary
+-----------------------------------------------
+  * Hold and Home are at the bottom of the Eyedropper and show only while
+    the pointer is over the element.
+  * The label is centred across the element. It is hidden with the eye
+    icon next to the name, as on other elements.
+  * Hide Boundary (in the Eyedropper's element settings): only the circle
+    is shown, with no background, bars, strip or fields. The buttons then
+    overlay the foot of the circle while the pointer is over it.
+
+
+Version 0.22.8: one colour model, one Eyedropper switch
+-------------------------------------------------------
+  * The colour model is now the same setting in the mapping and in the
+    element: the element's settings show it too, and the RGB / HSV / HSL
+    tabs of the Advanced look set it (the colour keeps its look). The bars
+    always edit that model. The separate "Bars" choice of the Advanced look
+    is gone.
+  * The Eyedropper tick box is in the element's settings as well, and is
+    the same setting as in the mapping.
+  * The Advanced look has an Eyedropper switch (a small ring and dot) at the
+    end of its tab row. It turns the Eyedropper on and off.
+  * Being in Eyedropper mode no longer hides the model: the tabs still work.
+
+
+Version 0.22.9: Color Picker text
+---------------------------------
+  * The text of the Color Picker element (label, tabs, bar letters and
+    values, hex code) is sized to fit its box, in width as well as height,
+    at any zoom and whatever the Fit Text setting.
+  * It is black or white, whichever reads better on the colour behind it
+    (each bar is measured where its letter and its value sit), with a thin
+    shadow of the opposite colour.

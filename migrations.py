@@ -94,6 +94,22 @@ def _migrate_limits(s):
                 pass
 
 
+def _migrate_number_limits(s):
+    """0.20 had one Limit Range switch for a Number; each end now has its
+    own lock. A Number that was limited keeps both limits."""
+    if s.num_mig:
+        return
+    s.num_mig = True
+    for m in s.mappings:
+        try:
+            if m.source == "NUMBER" and m.get("num_limit"):
+                m.num_uncap_min = m.num_uncap_max = False
+            if "num_limit" in m.keys():
+                del m["num_limit"]
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _migrate_curves(s):
     """A curved line used to have one Curve value; it now has handles. The
     new handle sits where the old curve was in the middle."""

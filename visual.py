@@ -31,7 +31,11 @@ from bpy.types import (AddonPreferences, Menu, NodeTree, Operator, Panel,
 from gpu_extras.batch import batch_for_shader
 
 from .banks import _set_bank
-from .common import (_CARRIER_NAME, _LinkedView, _all_owners, _copy_mapping_driver, _bank_color, _bank_locked,
+from . import widgets as _widgets
+from . import colorview as _colorview
+from . import zoomview as _zoomview
+from .zoomview import zv as _zv
+from .common import (_redraw_ui, _set_any, _advanced, _CARRIER_NAME, _LinkedView, _all_owners, _copy_mapping_driver, _bank_color, _bank_locked,
                      _cfg, _scope, _src, _bank_entry, _bank_label,
                      _draw_all_row,
                      _bank_muted, _bank_name,
@@ -103,7 +107,7 @@ def _state_of(sc, s, name):
     m = s.mappings.get(name) if name else None
     if m is None:
         return 0.0, True, False
-    if m.source == "TRANSFORM" or _is_angle(m):   # no sides to light
+    if m.source in ("TRANSFORM", "NUMBER", "LIST", "COLOR") or _is_angle(m):   # no sides to light
         return 0.0, (not m.bank) or not s.active_bank \
             or m.bank == s.active_bank, True
     low = _low(m)
@@ -733,7 +737,7 @@ def _fan_all(polys, color):
 def _dline(e, reg, quad, color):
     """A thin line (a convex quad in the region) drawn over the element, cut
     to the element's shape. Not drawn when the element hides its dividers."""
-    if not getattr(e, "show_divider", True):
+    if _advanced() and not getattr(e, "show_divider", True):
         return
     if e.shape not in _POLY_SHAPES:
         _fan(quad, color)
@@ -1070,7 +1074,8 @@ def _seg_count(s, e):
 
 
 def _segs_on(s, e):
-    return bool(getattr(e, "split_segs", False)) and _seg_count(s, e) > 0
+    return (_advanced() and bool(getattr(e, "split_segs", False))
+            and _seg_count(s, e) > 0)
 
 
 def _seg_off(e, i):
@@ -1376,6 +1381,8 @@ def _layout(width, height, s):
     """Rectangles, in region pixels, of the tabs, the + button and the bank
     chips. Drawing and clicking both use this, so they always agree. Both
     strips wrap onto further rows when they are full."""
+    if not _advanced():                 # simple mode: no tabs, no bank chips
+        return [], (-100.0, -100.0, -99.0, -99.0), []
     tabs = []
     th = float(s.vis_tab_height)
     x, row = 8.0, 0
@@ -1430,7 +1437,7 @@ def _hit_ui(width, height, s, mx, my):
 # ---- editing the lists --------------------------------------------------
 
 _ELEM_COPY = ("kind", "name", "text", "font_size", "align", "mapping",
-              "x", "y", "w", "h", "shape", "show_label", "fit_text", "x2", "y2", "bend",
+              "x", "y", "w", "h", "shape", "show_label", "fit_text", "col_view", "col_tab", "eye_home_set", "eye_hx", "eye_hy", "eye_unlimited", "eye_l", "eye_r", "eye_u", "eye_d", "eye_lock_pic", "eye_pic_eid", "eye_tol", "eye_hide_box", "x2", "y2", "bend",
               "use_outline",
               "thickness", "arrow", "shape_saved", "dash", "use_fill",
               "fill_opacity", "corner", "ellipse", "bank", "visible", "rot",
@@ -2437,6 +2444,14 @@ def _draw_elem(sc, s, e, v2d, selected, editing=False):
                 _ellipse(hx, hy, 6.5, 6.5, (0.1, 0.1, 0.1, 1.0))
                 _ellipse(hx, hy, 5.0, 5.0, (1.0, 1.0, 1.0, 1.0))
         return
+    wmap = _widgets.widget_map(s, e)
+    if wmap is not None:
+        _widgets.draw(sc, s, e, wmap, reg, k)
+        if not found and e.mapping:
+            qx, qy = reg(e.x + e.w, e.y + e.h)
+            _text_mid(qx - 8, qy - 8, "?", (1, 0.4, 0.3, 1))
+        _draw_selection_poly(selected, e, v2d)
+        return
     setm = _set_map(s, e)
     if e.shape != "NONE" and setm is None and not segs:
         split = (_split_map(s, e) is not None
@@ -2677,6 +2692,7 @@ def _wire(p0, p1, th, col):
 
 _link = {"on": False, "a": (0.0, 0.0), "b": (0.0, 0.0), "out": True}
 _hover = {"idx": -1}
+_over = {"idx": -1}         # the element under the mouse (any element)
 
 
 def _hover_for(s, v2d, mx, my):
@@ -2729,16 +2745,17 @@ def _margin(w, h):
     return max(4.0, 0.08 * min(w, h))
 
 
-def _fit_line(txt, w, h, lines=1):
+def _fit_line(txt, w, h, lines=1, tight=False):
     """The text size at which one line fits an element of w by h pixels
-    (sharing the height between `lines` lines), with a margin."""
-    mg = _margin(w, h)
+    (sharing the height between `lines` lines), with a margin. `tight`
+    uses a small margin and line spacing so the text fills the box."""
+    mg = 5.0 if tight else _margin(w, h)
     aw, ah = w - 2 * mg, (h - 2 * mg) / max(1, lines)
     if aw <= 0 or ah <= 0 or not txt:
         return 6.0
     blf.size(0, 10.0)
     w10 = blf.dimensions(0, txt)[0] or 1.0
-    return max(6.0, min(ah / 1.2, 10.0 * aw / w10))
+    return max(6.0, min(ah / (1.0 if tight else 1.2), 10.0 * aw / w10))
 
 
 def _draw_text_elem(e, x0, y0, x1, y1, edit=None, rot=0.0, shown=None):
@@ -2889,7 +2906,7 @@ def _draw_view():
     except Exception:  # noqa: BLE001
         _rt["live_pose"] = {}
     w, h = region.width, region.height
-    v2d = region.view2d
+    v2d = _zv(region)
     try:
         gpu.state.blend_set("NONE")
         _quad(0, 0, w, h, (0.105, 0.105, 0.115, 1.0))
@@ -2931,6 +2948,11 @@ def _draw_view():
                 _draw_elem(sc, s, e, v2d, i == sel,
                            _ed["on"] and i == _ed["idx"])
                 shown += 1
+        try:
+            _colorview.sample_all(sc, s, v2d, w, h, uid)
+        except Exception as ex:  # noqa: BLE001
+            _rt["vis_err"] = "The Eyedropper failed: %s" % ex
+            _colorview._off["dead"] = True
         for xi, x in enumerate(s.vis_elems):
             if (x.tab == uid and x.visible and _elem_visible(s, x)
                     and not _elem_locked(s, x)
@@ -2951,7 +2973,14 @@ def _draw_view():
             _text_centred(w * 0.5, h * 0.5,
                           "Empty tab: open the sidebar (N) and add elements",
                           (0.7, 0.7, 0.75, 0.8))
-        _draw_tabs(s, w, h)
+        if _zoomview.state["z"] > 1.0:
+            _text(10, 24, "Extra zoom x%.1f%s" % (
+                _zoomview.state["z"],
+                "  (maximum)" if _zoomview.state["z"]
+                >= _zoomview.MAX_EXTRA - 1e-6 else ""),
+                  (0.7, 0.8, 1.0, 0.8))
+        if _advanced():
+            _draw_tabs(s, w, h)
         if _ed["on"]:
             _text(10, 44, "Editing: Esc cancels, click outside to finish, "
                   + ("Enter = new line, Ctrl+Enter finishes"
@@ -2989,7 +3018,7 @@ def _view_centre(context):
     r = context.region
     if r is not None and r.type == "WINDOW":
         try:
-            return tuple(r.view2d.region_to_view(r.width * 0.5,
+            return tuple(_zv(r).region_to_view(r.width * 0.5,
                                                  r.height * 0.5))
         except Exception:  # noqa: BLE001
             pass
@@ -3059,7 +3088,7 @@ def _mapping_for_input(s, spec, label):
         n += 1
         name = "%s %d" % (base, n)
     m = _new_mapping(s, name)
-    m.source = src
+    _set_any(m, "source", src)
     m.device, m.index = dev, idx
     if src == "BUTTON_PAIR":
         m.device2, m.index2 = dev2, idx2
@@ -3102,6 +3131,14 @@ def _place_element(s, what, idx, centre):
         _start_drag_mode(e, m)
         e.name = label
         e.bank = m.bank
+        if m.source == "COLOR":
+            e.w, e.h = _colorview.DEFAULT_SIZE[e.col_view]
+            if e.show_label and e.name:
+                e.h += 18.0
+            e.shape = "RECT"
+        elif m.source in _widgets.NEW_SOURCES:
+            e.w, e.h = 140.0, 48.0
+            e.shape = "RECT"
     else:
         e = s.vis_elems.add()
         e.kind, e.tab, e.shape, e.show_label = "TEXT", uid, "NONE", False
@@ -3204,6 +3241,13 @@ class JOYDRIVER_OT_view_open(Operator):
             except Exception as e:  # noqa: BLE001
                 self.report({"ERROR"}, "Could not open the view: %s" % e)
                 return {"CANCELLED"}
+        if not _advanced():             # simple mode: show the BlendJoy tab
+            try:
+                for reg in area.regions:
+                    if reg.type == "UI":
+                        reg.active_panel_category = "BlendJoy"
+            except Exception:  # noqa: BLE001
+                pass
         return {"FINISHED"}
 
 
@@ -3607,7 +3651,7 @@ def _drop_pos(context, event):
     r = context.region
     if r is not None and r.type == "WINDOW" and event is not None:
         try:
-            return tuple(r.view2d.region_to_view(event.mouse_region_x,
+            return tuple(_zv(r).region_to_view(event.mouse_region_x,
                                                  event.mouse_region_y))
         except Exception:  # noqa: BLE001
             pass
@@ -3728,6 +3772,13 @@ def _element_mappings(s, e):
     tm = _tr_map(s, e)
     if tm is not None:                      # a 7-Axis Transform: a driver each
         return [(_TR_LABELS[t], "%s#%s" % (tm.name, t)) for t in _TR_IDX]
+    cm = s.mappings.get(e.mapping) if e.kind == "INPUT" and e.mapping \
+        else None
+    if cm is not None and cm.source == "COLOR":     # a driver for each value
+        from . import colors
+        return [(colors.NAMES[t], "%s#%s" % (cm.name, t))
+                for t in colors.TAGS[cm.col_model]
+                + (("A",) if cm.col_use_alpha else ())]
     if e.kind != "INPUT" or not e.mapping_y or e.mapping_y not in s.mappings:
         return out
     if _two_hats(s, e) is not None and s.mappings.get(e.mapping_y) is not None \
@@ -3796,6 +3847,9 @@ class JOYDRIVER_MT_view_elem(Menu):
             else:
                 layout.operator("joydriver.copy_element_driver",
                                 icon="DRIVER")
+            cm_ = s.mappings.get(e.mapping)
+            if cm_ is not None and cm_.source == "COLOR":
+                _colorview.menu_items(layout, cm_.name)
             layout.separator()
         for action, text, icon in (("DUP", "Duplicate", "DUPLICATE"),
                                    ("REMOVE", "Remove", "X")):
@@ -3806,6 +3860,38 @@ class JOYDRIVER_MT_view_elem(Menu):
                 and _bank_locked(s, s.vis_elems[sel].bank)))
             op = row.operator("joydriver.vis_item", text=text, icon=icon)
             op.kind, op.action = "ELEM", action
+
+
+class JOYDRIVER_OT_view_zoom(Operator):
+    bl_idname = "joydriver.view_zoom"
+    bl_label = "Zoom Controller View"
+    bl_description = ("Zoom the controller view. Past the editor's own "
+                      "limit the wheel keeps zooming in")
+    bl_options = {"INTERNAL"}
+
+    direction: EnumProperty(items=[("IN", "In", ""), ("OUT", "Out", ""),
+                                   ("RESET", "Reset", "")],
+                            options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        r = context.region
+        return _is_view(context) and r is not None and r.type == "WINDOW"
+
+    def invoke(self, context, event):
+        if self.direction == "RESET":
+            _zoomview.reset()
+            context.area.tag_redraw()
+            return {"PASS_THROUGH"}
+        try:
+            used = _zoomview.wheel(context.region, self.direction,
+                                   event.mouse_region_x, event.mouse_region_y)
+        except Exception:  # noqa: BLE001
+            used = False
+        if used:
+            context.area.tag_redraw()
+            return {"FINISHED"}
+        return {"PASS_THROUGH"}
 
 
 class JOYDRIVER_OT_view_edit_text(Operator):
@@ -3822,7 +3908,7 @@ class JOYDRIVER_OT_view_edit_text(Operator):
 
     def invoke(self, context, event):
         s = _cfg(context.scene)
-        v2d = context.region.view2d
+        v2d = _zv(context.region)
         scale = abs(v2d.view_to_region(1.0, 0.0, clip=False)[0]
                     - v2d.view_to_region(0.0, 0.0, clip=False)[0]) or 1.0
         i = _hit_elem(s, _tab_uid(s),
@@ -3875,7 +3961,7 @@ class JOYDRIVER_OT_view_edit_text(Operator):
             return {"PASS_THROUGH"}
         if event.type in {"LEFTMOUSE", "RIGHTMOUSE"}:
             if event.value == "PRESS":
-                v2d = context.region.view2d
+                v2d = _zv(context.region)
                 e = s.vis_elems[i]
                 ax, ay = v2d.view_to_region(e.x, e.y, clip=False)
                 bx, by = v2d.view_to_region(e.x + e.w, e.y + e.h, clip=False)
@@ -3911,7 +3997,23 @@ def _def_props():
             name=labels["color" if k == "use_pos" else "color_" + k[4:]],
             default=_FACTORY[k],
             description="New elements use their own color for this slot")
+    props["advanced"] = BoolProperty(
+        name="Advanced Mode", default=False, update=_advanced_update,
+        description="Off: BlendJoy shows only the basics (devices, driver "
+                    "mappings with axes, buttons and hats, and a simple "
+                    "controller view). On: banks, collections, command and "
+                    "viewport mappings, profiles and every other option. "
+                    "Anything already set up keeps working while hidden")
     return props
+
+
+def _advanced_update(self, context):
+    """Turning Advanced Mode off puts the scene back on bank 0 with no
+    collection chosen (the tick enforces it from then on)."""
+    try:
+        _redraw_ui()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _color_row(col, owner, use, color, text):
@@ -3940,6 +4042,7 @@ class JOYDRIVER_Prefs(AddonPreferences):
 
     def draw(self, context):
         layout = self.layout
+        layout.prop(self, "advanced")
         layout.label(text="Default colors for new buttons in the "
                      "controller view")
         _draw_default_colors(layout, self)
@@ -4473,7 +4576,9 @@ def _return_ok(s, e):
     m = s.mappings.get(e.mapping)
     if m is None:
         return False
-    return (m.source in ("AXIS", "ENCODER", "TRANSFORM")
+    if m.source == "COLOR":
+        return bool(m.col_eye)
+    return (m.source in ("AXIS", "ENCODER", "TRANSFORM", "NUMBER")
             or _mode_of(m) in ("RATE", "STEP"))
 
 
@@ -4484,6 +4589,11 @@ def _middle_return(sc, s, e):
     m = s.mappings.get(e.mapping)
     scope = sc.name
     done = False
+    if m.source == "NUMBER":
+        m.num_value = m.num_default
+        return True
+    if m.source == "COLOR":
+        return _colorview.go_home(e, m)
     if m.source == "TRANSFORM":
         _rt["virt_pose"].pop((scope, e.mapping), None)
         carrier = _carrier(sc)
@@ -4524,7 +4634,7 @@ class JOYDRIVER_OT_view_middle(Operator):
         r = context.region
         _v["scope"] = sc.name
         i = _hit_elem(s, _tab_uid(s),
-                      *r.view2d.region_to_view(event.mouse_region_x,
+                      *_zv(r).region_to_view(event.mouse_region_x,
                                                event.mouse_region_y))
         if i < 0 or not s.vis_elems[i].middle_return:
             return {"PASS_THROUGH"}         # the view pans as usual
@@ -4610,6 +4720,35 @@ def _update_live_poses(sc, s):
         if pose is not None and any(abs(x) > 1e-6 for x in pose):
             out[key] = pose
     _rt["live_pose"] = out
+
+
+def _draw_eye(col, s, e, m):
+    """The settings of an Eyedropper element: Hold, home, travel limits and
+    locking to a picture."""
+    b = col.box().column()
+    b.label(text="Eyedropper", icon="EYEDROPPER")
+    b.prop(m, "col_eye_hold")
+    b.prop(e, "eye_hide_box")
+    b.prop(e, "eye_tol")
+    row = b.row(align=True)
+    row.operator("joydriver.eye", text="Return Home",
+                 icon="HOME").action = "HOME"
+    row.operator("joydriver.eye", text="Set Home").action = "SET"
+    b.prop(e, "eye_unlimited")
+    if not e.eye_unlimited:
+        r = b.row(align=True)
+        r.prop(e, "eye_l")
+        r.prop(e, "eye_r")
+        r = b.row(align=True)
+        r.prop(e, "eye_u")
+        r.prop(e, "eye_d")
+    b.prop(e, "eye_lock_pic")
+    if e.eye_lock_pic:
+        pic = _colorview.pic_of(s, e)
+        row = b.row(align=True)
+        row.operator("joydriver.eye", icon="IMAGE_DATA",
+                     text=(pic.name or "Picture %d" % pic.eid) if pic
+                     else "Choose Picture").action = "PIC"
 
 
 def _tr_map(s, e):
@@ -4966,7 +5105,7 @@ class JOYDRIVER_OT_view_press(Operator):
         elif event.type == "LEFTMOUSE" and event.value == "RELEASE":
             _link["on"] = False
             uid = _tab_uid(s)
-            v2d = r.view2d
+            v2d = _zv(r)
             scale = abs(v2d.view_to_region(1.0, 0.0, clip=False)[0]
                         - v2d.view_to_region(0.0, 0.0, clip=False)[0]) or 1.0
             j = -1
@@ -5009,7 +5148,7 @@ class JOYDRIVER_OT_view_press(Operator):
         mx, my = event.mouse_region_x, event.mouse_region_y
         if _place["what"]:
             msg = _place_element(s, _place["what"], _place["idx"],
-                                 tuple(region.view2d.region_to_view(mx, my)))
+                                 tuple(_zv(region).region_to_view(mx, my)))
             if msg:
                 self.report({"WARNING"}, msg)
             _place.update(what="", idx=-1, label="")
@@ -5033,7 +5172,7 @@ class JOYDRIVER_OT_view_press(Operator):
             _set_bank(sc, n)
             context.area.tag_redraw()
             return {"FINISHED"}
-        v2d = region.view2d
+        v2d = _zv(region)
         uid = _tab_uid(s)
         sel = s.vis_active_elem
         locked = _tab_locked(s)
@@ -5156,6 +5295,11 @@ class JOYDRIVER_OT_view_press(Operator):
                     ei.seg_active = sg
                     self._seg_orig = _seg_off(ei, sg)
                     self._seg_look0 = _seg_look(ei, sg)
+            wm_ = _widgets.widget_map(s, s.vis_elems[i])
+            if wm_ is not None and (locked or event.alt
+                                    or _elem_locked(s, s.vis_elems[i])):
+                return _widgets.begin(self, context, event, sc, s, i, wm_,
+                                      px, py)
             tm = (None if self._mode in ("SEG", "SEGSIZE")
                   else _tr_map(s, s.vis_elems[i]))
             if tm is not None and (locked or event.alt
@@ -5222,6 +5366,8 @@ class JOYDRIVER_OT_view_press(Operator):
             _press_set(p[0], p[1], False)
 
     def cancel(self, context):
+        _widgets.edit["on"] = False
+        _colorview.hexedit["on"] = False
         self._unpress()
         d = getattr(self, "_drag", None)
         if d is not None:
@@ -5229,6 +5375,9 @@ class JOYDRIVER_OT_view_press(Operator):
             _drag_end(d)
 
     def modal(self, context, event):
+        if self._mode in ("NUMDRAG", "NUMEDIT", "COLDRAG", "COLEDIT",
+                          "EYEDRAG"):
+            return _widgets.num_modal(self, context, event)
         if self._mode == "DRAG":
             d = getattr(self, "_drag", None)
             s = _cfg(context.scene)
@@ -5243,7 +5392,7 @@ class JOYDRIVER_OT_view_press(Operator):
             e = s.vis_elems[self._idx]
             if event.type == "MOUSEMOVE":
                 r = context.region
-                _drag_move(e, d, *r.view2d.region_to_view(
+                _drag_move(e, d, *_zv(r).region_to_view(
                     event.mouse_region_x, event.mouse_region_y))
                 context.area.tag_redraw()
             elif ended:
@@ -5288,7 +5437,7 @@ class JOYDRIVER_OT_view_press(Operator):
             return {"FINISHED"}
         if event.type == "MOUSEMOVE":
             r = context.region
-            vx, vy = r.view2d.region_to_view(event.mouse_region_x,
+            vx, vy = _zv(r).region_to_view(event.mouse_region_x,
                                              event.mouse_region_y)
             step = 0.0 if event.alt else s.vis_snap
             ox, oy, ow, oh, ox2, oy2, obend = self._orig
@@ -5350,6 +5499,10 @@ class JOYDRIVER_OT_view_press(Operator):
                 e.x, e.y, e.w, e.h = ox, oy, ow, oh    # measure from the start
                 _resize_corner(e, self._corner, wx, wy, step, event.shift,
                                self._anchor)
+            if event.type == "MOUSEMOVE":       # an Eyedropper reads again
+                _colorview.request_for(s, [e] + [
+                    s.vis_elems[o[0]] for o in self._orig_d
+                    if o[0] < len(s.vis_elems)])
             context.area.tag_redraw()
         return {"RUNNING_MODAL"}
 
@@ -5369,10 +5522,18 @@ class JOYDRIVER_OT_view_hover(Operator):
     def invoke(self, context, event):
         try:
             s = _cfg(context.scene)
-            i = _hover_for(s, context.region.view2d, event.mouse_region_x,
+            i = _hover_for(s, _zv(context.region), event.mouse_region_x,
                            event.mouse_region_y)
             if i != _hover["idx"]:
                 _hover["idx"] = i
+                context.area.tag_redraw()
+            uid = _tab_uid(s)
+            j = -1
+            if _colorview.eyes_of(s, uid):      # its buttons show on hover
+                j = _hit_elem(s, uid, *_zv(context.region).region_to_view(
+                    event.mouse_region_x, event.mouse_region_y))
+            if j != _over["idx"]:
+                _over["idx"] = j
                 context.area.tag_redraw()
         except Exception:  # noqa: BLE001
             pass
@@ -5404,13 +5565,13 @@ class JOYDRIVER_OT_view_rmb(Operator):
             bpy.ops.joydriver.bank_edit("INVOKE_DEFAULT", bank=n)
             return {"FINISHED"}
         i = _hit_elem(s, _tab_uid(s),
-                      *r.view2d.region_to_view(event.mouse_region_x,
+                      *_zv(r).region_to_view(event.mouse_region_x,
                                                event.mouse_region_y))
         if i >= 0:
             s.vis_active_elem = i
             bpy.ops.wm.call_menu(name=JOYDRIVER_MT_view_elem.bl_idname)
             return {"FINISHED"}
-        _v["rmb_pos"] = tuple(r.view2d.region_to_view(
+        _v["rmb_pos"] = tuple(_zv(r).region_to_view(
             event.mouse_region_x, event.mouse_region_y))
         bpy.ops.wm.call_menu(name=JOYDRIVER_MT_view_canvas.bl_idname)
         return {"FINISHED"}
@@ -5671,6 +5832,10 @@ class JOYDRIVER_PT_vis_tabs(_ViewPanel, Panel):
     bl_label = "Tabs and Banks"
     bl_idname = "JOYDRIVER_PT_vis_tabs"
 
+    @classmethod
+    def poll(cls, context):
+        return _is_view(context) and _advanced()
+
     @_guarded("a controller view panel")
     def draw(self, context):
         layout = self.layout
@@ -5787,8 +5952,10 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
         col = layout.column()
         col.enabled = not locked
         col.prop(e, "visible", icon="HIDE_OFF" if e.visible else "HIDE_ON")
-        col.prop(e, "bank_pick")
-        _draw_parent(col, s, e)
+        adv = _advanced()
+        if adv:
+            col.prop(e, "bank_pick")
+            _draw_parent(col, s, e)
         if e.kind == "LINE":
             col.prop(e, "name")
             col.prop(e, "arrow")
@@ -5869,11 +6036,25 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
             row.prop(e, "name")
             row.prop(e, "show_label", text="", icon="HIDE_OFF")
             row.prop(e, "fit_text", text="", icon="FULLSCREEN_ENTER")
-            col.prop(e, "show_value")
-            if e.show_value:
-                col.prop(e, "value_digits")
-            if any(vis_image(ly.image) is not None
-                   for ly in e.layers if ly.image):
+            wm_ = _widgets.widget_map(s, e)
+            if wm_ is not None and wm_.source == "COLOR":
+                col.prop(e, "col_view")
+                col.prop(wm_, "col_model", expand=True)    # the mapping's own
+                col.prop(wm_, "col_eye")
+                if wm_.col_eye:
+                    _draw_eye(col, s, e, wm_)
+            elif wm_ is not None and wm_.source == "NUMBER":
+                row = col.row()
+                row.enabled = not wm_.num_int      # an Integer has none
+                row.prop(e, "value_digits")
+            else:
+                col.prop(e, "show_value")
+                if e.show_value:
+                    col.prop(e, "value_digits")
+            if not adv:
+                pass                    # simple mode: no Shape dropdown
+            elif any(vis_image(ly.image) is not None
+                     for ly in e.layers if ly.image):
                 row = col.row()
                 row.enabled = False
                 row.prop(e, "shape")
@@ -5937,9 +6118,9 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
                 col.prop(e, "middle_return")
             if _split_map(s, e) is not None and e.hat_layout != "TWO":
                 col.prop(e, "split_vertical")
-            if vax or _split_map(s, e) is not None:
+            if adv and (vax or _split_map(s, e) is not None):
                 col.prop(e, "show_divider")
-            if _seg_count(s, e) > 0:
+            if adv and _seg_count(s, e) > 0:
                 col.prop(e, "split_segs")
                 if e.split_segs:
                     sb = col.box().column(align=True)
@@ -5976,7 +6157,8 @@ class JOYDRIVER_PT_vis_elems(_ViewPanel, Panel):
                 row.prop(tx, '["%s"]' % e.mapping, text="Driver Value")
         else:
             col.prop(e, "name")
-            col.prop(e, "shape")
+            if adv:
+                col.prop(e, "shape")
         if e.kind == "IMAGE":
             src = _src_elem(s, e)
             if src is not None:
@@ -6156,7 +6338,7 @@ def _visual_tick(live):
 # Registration
 # --------------------------------------------------------------------------
 
-_visual_classes = (
+_visual_classes = _widgets.classes + _colorview.classes + (
     JOYDRIVER_VisualTree,
     JOYDRIVER_OT_view_open,
     JOYDRIVER_OT_vis_place,
@@ -6179,6 +6361,7 @@ _visual_classes = (
     JOYDRIVER_OT_vis_colors_from_element,
     JOYDRIVER_OT_vis_colors_reset,
     JOYDRIVER_OT_view_edit_text,
+    JOYDRIVER_OT_view_zoom,
     JOYDRIVER_OT_copy_element_driver,
     JOYDRIVER_MT_view_elem,
     JOYDRIVER_OT_vis_paste_image,
@@ -6235,6 +6418,15 @@ def register_visual():
                 kmi = km2.keymap_items.new(
                     "joydriver.view_middle", "MIDDLEMOUSE", "PRESS", alt=alt)
                 _keymaps.append((km2, kmi))
+            for key, dirn in (("WHEELINMOUSE", "IN"),
+                              ("WHEELOUTMOUSE", "OUT")):
+                kmi = km2.keymap_items.new("joydriver.view_zoom", key,
+                                           "PRESS")
+                kmi.properties.direction = dirn
+                _keymaps.append((km2, kmi))
+            kmi = km2.keymap_items.new("joydriver.view_zoom", "HOME", "PRESS")
+            kmi.properties.direction = "RESET"      # View All also resets it
+            _keymaps.append((km2, kmi))
             kmi = km.keymap_items.new(
                 "joydriver.vis_paste_image", "V", "PRESS", ctrl=True)
             kmi.properties.text_ok = True       # Ctrl+V: a picture, else text

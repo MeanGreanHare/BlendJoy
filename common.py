@@ -163,6 +163,8 @@ _rt = {
     "pickup": {},        # (scene, mapping) -> last diff while waiting
     "wave": {},          # (scene, mapping) -> wave generator state
     "anim": {},          # (scene, mapping) -> animation playback state
+    "eye": {},           # (scope, mapping) -> (r, g, b) an Eyedropper last read
+    "ctrl": {},          # (key, tag) -> Number / List controller state
     "ramp": {},          # (scene, mapping) -> timed transition state
     "pair_one": set(),   # (scene, mapping) -> Learn only the pair's first button
     "conflict": False,   # the old BlendJoyVisual or BlendJoyMIDI add-on is enabled too
@@ -383,11 +385,40 @@ def _src_for_collection(scene, coll):
     return _Src(scene, coll.joydriver, _scope_key(coll), coll)
 
 
+def _advanced():
+    """Advanced Mode (add-on preferences). Off hides banks, collections,
+    commands, viewport mappings and profiles. True when the preference
+    cannot be read, so nothing is hidden by accident."""
+    try:
+        return bool(bpy.context.preferences.addons[
+            __package__].preferences.advanced)
+    except Exception:  # noqa: BLE001
+        return True
+
+
+class _all_sources:
+    """While active, the Source list offers every kind of input, even in
+    simple mode: for code that sets a mapping's source itself."""
+
+    def __enter__(self):
+        _rt["src_all"] = _rt.get("src_all", 0) + 1
+
+    def __exit__(self, *_a):
+        _rt["src_all"] = max(0, _rt.get("src_all", 1) - 1)
+        return False
+
+
+def _set_any(obj, name, value):
+    """setattr that accepts any kind of Source, even in simple mode."""
+    with _all_sources():
+        setattr(obj, name, value)
+
+
 def _src(scene):
     """The configuration the panels show for `scene`: its own, or the chosen
     collection's."""
     name = getattr(scene.joydriver, "config_source", "")
-    if name:
+    if name and _advanced():
         coll = _coll_by_key(name)
         if coll is not None and coll.joydriver.configured:
             return _src_for_collection(scene, coll)
@@ -528,7 +559,8 @@ def _rewrite_driver_paths(scene, old, new):
 # resting at 0); buttons are on/off (0..1).
 _DEFAULT_RANGE = {"AXIS": (-1.0, 1.0), "HAT_X": (-1.0, 1.0),
                   "HAT_Y": (-1.0, 1.0), "WAVE": (-1.0, 1.0),
-                  "ANIM": (0.0, 1.0), "BUTTON": (0.0, 1.0), "BUTTON_SET": (0.0, 1.0)}
+                  "ANIM": (0.0, 1.0), "BUTTON": (0.0, 1.0), "BUTTON_SET": (0.0, 1.0),
+                  "NUMBER": (0.0, 1.0), "LIST": (0.0, 1.0), "COLOR": (0.0, 1.0)}
 
 
 def _mute_for(s, m):
@@ -779,6 +811,13 @@ def _clear_learning(s):
         m.set_learn = 0
         m.sub_a.learning = False
         m.sub_b.learning = False
+        if m.source in ("NUMBER", "LIST"):
+            m.ctl.learning = False
+            m.ctl.learning2 = False
+        if m.source == "COLOR":
+            for chn in ("cc1", "cc2", "cc3", "cca"):
+                getattr(m, chn).learning = False
+                getattr(m, chn).learning2 = False
         if m.source == "TRANSFORM":
             for tag in ("sx", "sy", "px", "py", "hx", "hy", "r"):
                 ch = getattr(m, "t_" + tag)
@@ -792,7 +831,8 @@ def _eff_source(m):
     a hat, else as a button."""
     if m.source in ("BUTTON_PAIR", "ENCODER"):
         return "HAT_X"                  # -1 / 0 / +1, so it works like a hat
-    if (m.source in ("WAVE", "ANIM", "MULTI", "TRANSFORM")
+    if (m.source in ("WAVE", "ANIM", "MULTI", "TRANSFORM", "NUMBER", "LIST",
+                     "COLOR")
             or not getattr(m, "adv_input", False)):
         return m.source
     kinds = (m.source, m.src2)
@@ -822,6 +862,26 @@ def _mapping_devices(m):
         return set() if m.wave_gate == "ALWAYS" else {m.device}
     if m.source == "ANIM":
         return set() if m.anim_gate == "ALWAYS" else {m.device}
+    if m.source in ("NUMBER", "LIST"):
+        ctrl = m.num_ctrl if m.source == "NUMBER" else m.lst_ctrl
+        if not ctrl:
+            return set()
+        sub = m.ctl
+        devs = {sub.device}
+        if sub.source in ("BUTTON_PAIR", "ENCODER"):
+            devs.add(sub.device2)
+        devs.discard(0)
+        return devs
+    if m.source == "COLOR":
+        devs = set()
+        if m.col_ctrl:
+            for chn in ("cc1", "cc2", "cc3", "cca"):
+                sub = getattr(m, chn)
+                devs.add(sub.device)
+                if sub.source in ("BUTTON_PAIR", "ENCODER"):
+                    devs.add(sub.device2)
+        devs.discard(0)
+        return devs
     if m.source == "BUTTON_SET":
         return set() if getattr(m, "virtual", False) else (
             {b.device for b in m.bset} or {m.device})

@@ -5,7 +5,7 @@ import re
 
 import bpy
 
-from .common import _carrier, _config_muted, _driver_path, _mute_for, _rt
+from .common import _set_any, _carrier, _config_muted, _driver_path, _mute_for, _rt
 
 
 # --------------------------------------------------------------------------
@@ -46,7 +46,7 @@ def _copy_props(src, dst):
                 for b in src.bset:
                     _copy_deep(b, dst.bset.add())
         else:
-            setattr(dst, pid, getattr(src, pid))
+            _set_any(dst, pid, getattr(src, pid))
 
 
 _SKIP_DEEP = {"rna_type", "learning", "learning2"}
@@ -76,7 +76,7 @@ def _copy_deep(src, dst):
             elif sub is None and not p.is_readonly:
                 setattr(dst, pid, None)
         else:
-            setattr(dst, pid, getattr(src, pid))
+            _set_any(dst, pid, getattr(src, pid))
 
 
 # Settings of a configuration that "Copy Configuration" carries over. The
@@ -118,7 +118,7 @@ def _copy_config(src, dst, with_view=True):
         if not with_view and pid.startswith("vis_"):
             continue
         if hasattr(src, pid):
-            setattr(dst, pid, getattr(src, pid))
+            _set_any(dst, pid, getattr(src, pid))
     return len(src.mappings)
 
 

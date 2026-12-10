@@ -5,19 +5,19 @@ import time
 
 import bpy
 
-from .common import (_all_owners, _carrier, _config_muted, _dev, _mirror_texts, _guarded, _log_error,
+from .common import (_advanced, _all_owners, _carrier, _config_muted, _dev, _mirror_texts, _guarded, _log_error,
                      _redraw_ui, _redraw_viewports, _rt, _sources,
                      _follow_outliner, _sync_config_list)
 from . import linuxinput, midiinput
 from .devices import _init, _learn, _rescan, _shutdown, _sync_slots
 from .icons import _icons_poll
-from .processing import (_process, _sub_key, _tr_chan, _TR_TAGS,
+from .processing import (_process, _sub_key, _tr_chan, _TR_TAGS, _COL_ALL, _COLOR_CH,
                          _wave_state, _anim_state)
 from .banks import _ensure_banks, _learn_switch, _process_switches
 from .keying import _learn_action, _learn_action2, _process_actions, _record_tick
 from .viewmaps import _learn_hold, _learn_viewmap, _process_viewmaps
 from .migrations import (_migrate_index_base, _migrate_legacy_drivers,
-                         _migrate_bank_mutes, _migrate_curves, _migrate_elem_banks, _migrate_limits, _migrate_step_limit, _migrate_wave_gate, _migrate_wave_toggle, _stamp_new_scenes)
+                         _migrate_bank_mutes, _migrate_curves, _migrate_elem_banks, _migrate_number_limits, _migrate_limits, _migrate_step_limit, _migrate_wave_gate, _migrate_wave_toggle, _stamp_new_scenes)
 from .nicknames import _apply_auto_name, _sync_nicks
 from .profiles import _auto_apply
 from .visual import _ensure_visual, _visual_tick
@@ -104,6 +104,7 @@ def _tick_impl():
     dirty = False
     dirty_carriers = []
     srcs = _sources(scenes)             # each scene's, then its collections'
+    adv = _advanced()
     _rt["cfgs"] = {src.name: src.joydriver for src in srcs}
     for sc in srcs:
         sj = sc.joydriver
@@ -115,19 +116,26 @@ def _tick_impl():
             _migrate_bank_mutes(sj)
             _migrate_elem_banks(sj)
             _migrate_wave_toggle(sj)
+            _migrate_number_limits(sj)
             _migrate_curves(sj)
+        if not adv and not linked:
+            if sj.active_bank != 0:
+                sj.active_bank = 0              # simple mode: Bank 0 only
+            if sj.config_source:
+                sj.config_source = ""           # ... and the scene's own
         min_change = _dev(sc).min_change
-        for i, sw in enumerate(sj.bank_switches):
+        for i, sw in enumerate(sj.bank_switches if adv else ()):
             if sw.learning:
                 skey = ("sw:" + sc.name, str(i))
                 learning_keys.add(skey)
                 _learn_switch(sw, skey, sc.name, i)
         try:
-            _process_switches(sc)
+            if adv:
+                _process_switches(sc)
         except Exception:  # noqa: BLE001
             if not linked:
                 raise
-        for i, a in enumerate(sj.actions):
+        for i, a in enumerate(sj.actions if adv else ()):
             if a.learning:
                 akey = ("act:" + sc.name, str(i))
                 learning_keys.add(akey)
@@ -136,7 +144,7 @@ def _tick_impl():
                 akey = ("act2:" + sc.name, str(i))
                 learning_keys.add(akey)
                 _learn_action2(a, akey, sc.name, i)
-        for i, vm in enumerate(sj.viewmaps):
+        for i, vm in enumerate(sj.viewmaps if adv else ()):
             if vm.hold_learning:
                 hkey = ("vhold:" + sc.name, str(i))
                 learning_keys.add(hkey)
@@ -146,14 +154,15 @@ def _tick_impl():
                 learning_keys.add(vkey)
                 _learn_viewmap(vm, vkey)
         try:
-            if sj.command_maps_on:
+            if adv and sj.command_maps_on:
                 _process_actions(sc)
-            _record_tick(sc)
+            if adv:
+                _record_tick(sc)
         except Exception:  # noqa: BLE001
             if not linked:
                 raise
         try:
-            if sj.view_maps_on:
+            if adv and sj.view_maps_on:
                 _process_viewmaps(sc)
         except Exception:  # noqa: BLE001
             if not linked:
@@ -187,6 +196,26 @@ def _tick_impl():
                     if ch.learning or ch.learning2:
                         waiting = True
                 if waiting:
+                    continue
+            if m.source == "COLOR":
+                waiting = False
+                for chn, _p, tag in _COLOR_CH:
+                    ch = getattr(m, chn)
+                    if not (ch.learning or ch.learning2):
+                        continue
+                    skey = _sub_key(key, tag)
+                    learning_keys.add(skey)
+                    _learn(ch, skey, second=ch.learning2)
+                    if ch.learning or ch.learning2:
+                        waiting = True
+                if waiting:
+                    continue
+            if m.source in ("NUMBER", "LIST") and (
+                    m.ctl.learning or m.ctl.learning2):
+                skey = _sub_key(key, "CTL")
+                learning_keys.add(skey)
+                _learn(m.ctl, skey, second=m.ctl.learning2)
+                if m.ctl.learning or m.ctl.learning2:
                     continue
             if m.source == "MULTI":
                 waiting = False
@@ -227,8 +256,9 @@ def _tick_impl():
                     continue
                 try:
                     mt[m.name] = carrier[m.name]
-                    if m.source == "TRANSFORM":
-                        for tag in _TR_TAGS:
+                    if m.source in ("TRANSFORM", "COLOR"):
+                        for tag in (_TR_TAGS if m.source == "TRANSFORM"
+                                    else _COL_ALL):
                             cn = "%s#%s" % (m.name, tag)
                             if cn in carrier:
                                 mt[cn] = carrier[cn]
