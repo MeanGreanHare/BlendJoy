@@ -43,6 +43,8 @@ _PROFILE_FIELDS = ("name", "icon_path", "source", "index", "adv_input", "src2", 
                    "num_default", "num_step",
                    "num_drag", "num_speed", "num_ctrl", "num_value",
                    "lst_wrap", "lst_ctrl", "lst_index",
+                   "rnd_value", "rnd_min", "rnd_max", "rnd_repeat",
+                   "rnd_click", "rnd_ctrl", "rnd_map",
                    "col_model", "col_cur", "col_1", "col_2", "col_3",
                    "col_alpha", "col_use_alpha", "col_step", "col_speed",
                    "col_ctrl", "col_eye", "col_eye_hold")
@@ -116,8 +118,11 @@ def _belongs_to(m, idx):
         return m.wave_gate != "ALWAYS" and m.device == idx
     if m.source == "ANIM":
         return m.anim_gate != "ALWAYS" and m.device == idx
-    if m.source in ("NUMBER", "LIST"):
-        if not (m.num_ctrl if m.source == "NUMBER" else m.lst_ctrl):
+    if m.source in ("LOGIC", "COMPARE", "MATH", "EXTERNAL", "FRAME", "SMOOTH"):
+        return False
+    if m.source in ("NUMBER", "LIST", "RANDOM"):
+        if not (m.num_ctrl if m.source == "NUMBER" else
+                m.lst_ctrl if m.source == "LIST" else m.rnd_ctrl):
             return False
         return (m.ctl.device == idx or (
             m.ctl.source in ("BUTTON_PAIR", "ENCODER")
@@ -438,7 +443,7 @@ def _build_profile(s, idx, label):
                        "index": b.index, "value": b.value}
                       for b in m.bset],
              "ctl": (_tchan_dict(m.ctl, idx)
-                     if m.source in ("NUMBER", "LIST") else {}),
+                     if m.source in ("NUMBER", "LIST", "RANDOM") else {}),
              "cch": ({c: _tchan_dict(getattr(m, c), idx) for c in _CC_NAMES}
                      if m.source == "COLOR" else {}),
              "lst_items": [{"alias": it.alias, "value": it.value}

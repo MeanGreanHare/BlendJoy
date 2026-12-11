@@ -33,7 +33,7 @@ import sys
 
 # Blender keeps submodules cached when an extension is disabled and enabled
 # again, so reload them (lowest layer first) to pick up code changes.
-_SUBMODULES = ("common", "icons", "visimages", "linuxinput", "midiinput", "drivers", "profiles", "nicknames", "devices",
+_SUBMODULES = ("common", "nodes", "frames", "external", "icons", "visimages", "linuxinput", "midiinput", "drivers", "profiles", "nicknames", "devices",
                "processing",
                "banks", "bankio", "keying", "migrations", "props", "colors", "zoomview", "widgets", "colorview", "visual", "tick",
                "operators", "ui")
@@ -45,6 +45,8 @@ del _name, _mod
 
 import bpy
 from bpy.props import PointerProperty
+
+from . import api as _api
 
 from .common import _rt
 from .devices import _shutdown
@@ -63,12 +65,14 @@ from .props import (
     JOYDRIVER_SetButton,
     JOYDRIVER_Settings,
     JOYDRIVER_ListItem,
+    JOYDRIVER_NodeIn,
     JOYDRIVER_SubInput,
     JOYDRIVER_TChan,
     JOYDRIVER_VCell,
     JOYDRIVER_VElem,
     JOYDRIVER_VLayer,
     JOYDRIVER_VPoint,
+    JOYDRIVER_VInput,
     JOYDRIVER_VSeg,
     JOYDRIVER_VTab,
 )
@@ -136,6 +140,7 @@ from .operators import (
 from .ui import (
     JOYDRIVER_PT_actions,
     JOYDRIVER_PT_drivers,
+    JOYDRIVER_MT_mapping_add,
     JOYDRIVER_PT_viewmaps,
     JOYDRIVER_UL_viewmaps,
     JOYDRIVER_UL_viewmap_banks,
@@ -159,6 +164,7 @@ from .visual import _visual_classes, register_visual, unregister_visual
 
 _classes = (
     JOYDRIVER_ListItem,
+    JOYDRIVER_NodeIn,
     JOYDRIVER_SubInput,
     JOYDRIVER_TChan,
     JOYDRIVER_SetButton,
@@ -168,6 +174,7 @@ _classes = (
     JOYDRIVER_VLayer,
     JOYDRIVER_VCell,
     JOYDRIVER_VPoint,
+    JOYDRIVER_VInput,
     JOYDRIVER_VSeg,
     JOYDRIVER_VElem,
     JOYDRIVER_VTab,
@@ -247,6 +254,7 @@ _classes = (
     JOYDRIVER_UL_mappings,
     JOYDRIVER_PT_main,
     JOYDRIVER_PT_drivers,
+    JOYDRIVER_MT_mapping_add,
     JOYDRIVER_PT_actions,
     JOYDRIVER_PT_viewmaps,
     JOYDRIVER_PT_profiles,
@@ -284,7 +292,13 @@ def _on_load(*_args):
     _rt["anim"] = {}
     _rt["ctrl"] = {}
     _rt["eye"] = {}
+    _rt["rnd_hit"] = set()
+    _rt["pass"] = {}
+    _rt["node_err"] = {}
     _rt["ramp"] = {}
+    # Blender empties bpy.app.driver_namespace when a file is loaded: put
+    # the API back so other add-ons (TimeDrivers ...) can find BlendJoy.
+    _api.publish()
 
 
 def register():
@@ -318,9 +332,13 @@ def register():
         pass
     if not bpy.app.timers.is_registered(_tick):
         bpy.app.timers.register(_tick, first_interval=0.5, persistent=True)
+    _api.publish()
+    _api.fire("enable")
 
 
 def unregister():
+    _api.fire("disable")
+    _api.withdraw()
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     bpy.types.UI_MT_button_context_menu.remove(_context_menu)

@@ -297,7 +297,7 @@ class JOYDRIVER_OT_config_copy(Operator):
     with_view: BoolProperty(
         name="Controller View", default=True,
         description="Also copy the controller view (tabs, pictures, "
-                    "elements)")
+                    "nodes)")
 
     @classmethod
     def poll(cls, context):
@@ -397,7 +397,7 @@ def _inspect_lines(context):
             rk = list(raw.keys()) if raw is not None else []
             rm = len(raw["mappings"]) if raw is not None and "mappings" in raw else 0
             lines.append("%s%s: configured=%s, mappings=%d (stored %d), "
-                         "banks=%d, view elements=%d" % (
+                         "banks=%d, view nodes=%d" % (
                              coll.name_full, "  [linked]" if lib else "",
                              cfg.configured, len(cfg.mappings), rm,
                              cfg.bank_count, len(cfg.vis_elems)))
@@ -441,10 +441,37 @@ def _unlinked(cls):
 class JOYDRIVER_OT_mapping_add(Operator):
     bl_idname = "joydriver.mapping_add"
     bl_label = "Add Driver Mapping"
+    bl_description = "Add a new driver mapping"
     bl_options = {"REGISTER", "UNDO"}
 
+    kind: StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+
     def execute(self, context):
-        _new_mapping(_cfg(context.scene))
+        s = _cfg(context.scene)
+        spec = None
+        if self.kind:
+            from .visual import _ADD_KINDS
+            spec = _ADD_KINDS.get(self.kind)
+        if spec is None:
+            _new_mapping(s)
+            return {"FINISHED"}
+        label, source, extra = spec
+        if source in ("LOGIC", "COMPARE", "MATH"):
+            from .nodes import auto_base
+            label = auto_base(source, extra.get("nd_op", ""))
+        name, n = label, 1
+        while s.mappings.get(name) is not None:
+            n += 1
+            name = "%s %d" % (label, n)
+        m = _new_mapping(s, name)
+        from .common import _set_any
+        _set_any(m, "source", source)
+        for k, v in extra.items():
+            setattr(m, k, v)
+        if source in ("LOGIC", "COMPARE", "MATH"):
+            m.nd_auto = label
+            if source == "LOGIC" and m.nd_op == "NOT":
+                m.nd_count = 1
         return {"FINISHED"}
 
 
@@ -698,7 +725,7 @@ class JOYDRIVER_OT_learn(Operator):
                 context.scene.joydriver.enabled = True
             return {"FINISHED"}
         if ((m.source == "TRANSFORM" and self.side in _TR_TAGS)
-                or (m.source in ("NUMBER", "LIST") and self.side == "CTL")
+                or (m.source in ("NUMBER", "LIST", "RANDOM") and self.side == "CTL")
                 or (m.source == "COLOR" and self.side in _COLOR_SIDES)):
             ch = (m.ctl if self.side == "CTL" else
                   getattr(m, _COLOR_SIDES[self.side])

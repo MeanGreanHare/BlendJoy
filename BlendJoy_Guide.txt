@@ -2888,3 +2888,510 @@ Version 0.22.9: Color Picker text
   * It is black or white, whichever reads better on the colour behind it
     (each bar is measured where its letter and its value sit), with a thin
     shadow of the opposite colour.
+
+
+Version 0.23.0: Random Integer
+------------------------------
+  * New Source (Advanced Mode): Random Integer. It holds the last whole
+    number it rolled and sends it to its driver paths as an integer.
+  * Set Minimum and Maximum (either order). Allow Repeats off makes a roll
+    never equal the one before it.
+  * A roll happens when:
+      - Click to Roll is on and you click its node in a locked layout
+        (or Alt+click in an unlocked one),
+      - Roll with an Input is on and the chosen button, hat, button pair
+        or encoder ticks is pressed (once per press; holding does not
+        repeat), or
+      - the Virtual Trigger, a Driver Mapping (a virtual Button clicked in
+        the layout), is pressed.
+  * In the layout the node shows its label, the number and a die icon.
+    Place it like a Number or List node: add an Input node mapped to it.
+
+
+Version 0.24.0: Add menu, logic nodes, Math, lock button
+---------------------------------------------------------
+  * "Elements" are now called "nodes" everywhere you read the word.
+    (Saved files are unaffected.)
+  * Bank lock button: a padlock at the top right of the layout, always on
+    screen. When the sidebar is open it sits to its left. It shows and
+    toggles the lock of the active bank (All, or a numbered bank). The tab
+    strip wraps early so it never runs under the button. Advanced Mode.
+  * Add menu in the layout editor's header (Advanced Mode). Each entry makes
+    a new mapping and its node in the middle of the view:
+      Controller Inputs: Axis, Button, Hat X, Hat Y, Button Pair, Encoder,
+                         Button Set
+      Advanced Inputs:   Number, List, Color Picker, Random Integer, Wave
+                         Generator, Animation, 7-Axis Transform,
+                         Multi-Source
+      Logic Gates:       AND, OR, NOT, XOR, NAND, NOR, XNOR, Comparator,
+                         Math
+      Decorations:       Text, Text Block, Value Text, Image, Box, Line
+    Blender's own Add menu for node editors may still show beside it; ours
+    is the one that adds BlendJoy nodes.
+  * New Sources (Advanced Mode): Logic Gate, Comparator and Math. Each
+    input is another Driver Mapping (its last output) picked by name, or a
+    number you type while none is picked. A node reads outputs from the
+    previous tick, so a chain of nodes lags one tick per link.
+      - Logic Gate: an input is "on" above the On Above value (0.5). NOT
+        uses only the first input. Output is 1 or 0.
+      - Comparator: A > B, A < B, A = B, A >= B, A <= B, A != B, with a
+        Tolerance for equal / not equal. Output is 1 or 0.
+      - Math: Inputs sets how many (1 to 26), named A, B, C ... Operations:
+        Add, Subtract, Multiply, Divide (by zero gives 0), Modulo, Power,
+        Minimum, Maximum, Average. Expression mode takes a typed formula
+        such as  A * B + sin(C)  or  A if B > 0.5 else -A. It knows numbers,
+        the input letters, + - * / // % **, comparisons, and, or, not,
+        sin cos tan asin acos atan atan2 sqrt abs min max floor ceil round
+        exp log log10 pow clamp lerp sign radians degrees fmod hypot, and
+        pi, tau, e. A bad expression is shown in red and outputs 0.
+        Nothing is run as code; only these parts are understood.
+    On the layout a gate or comparator shows ON / OFF and a lamp; Math shows
+    its result and its operator.
+  * Number: new Value Input. Pick a mapping and the number follows its
+    output (limits, Integer and the driver output still apply).
+
+
+Version 0.25.0: Input slots on nodes
+-------------------------------------
+  * Logic Gate, Comparator, Math, Number, Color Picker, Multi-Source and
+    7-Axis Transform nodes show an input dot for each of their inputs down
+    the left side (Advanced Mode, in the controller view). A letter beside
+    a dot names it when the node is tall enough (A, B, C ...; V for a
+    Number's value; SX..R for a Transform; H S V / R G B / H S L (A) for a
+    colour; A, B for a Multi-Source). New nodes from the Add menu are made
+    tall enough for their dots.
+  * Connect by dragging from an input node's output dot (it shows on the
+    right when you hover over it) to a slot's dot, or to the node's body
+    (the nearest slot is used). Or drag from a slot's dot to an input node.
+    Dropping a slot's dot on empty space, or on its own node, empties it.
+  * What a connection does:
+      - Gates, Comparator, Math, and a Number's value: the slot stores the
+        *name* of that node's mapping and reads its output (the same as
+        choosing it in the mapping's panel). A wire is drawn from the node
+        to the slot.
+      - Colour, Multi-Source and Transform slots: the slot takes a copy of
+        the input node's controller input (source, device, index, dead
+        zone, invert, range ...), as if you had learned it there. Only
+        axis, button, hat, button pair and encoder inputs can be copied;
+        there is no wire, the dot just turns blue when it has an input.
+        Connecting to a colour also turns on its Inputs.
+  * Locked nodes and locked tabs cannot be connected.
+
+
+Version 0.25.1: Colour, Multi-Source and Transform slots send a value
+-----------------------------------------------------------------------
+  * Connecting a node to a Color Picker, Multi-Source or 7-Axis Transform
+    slot no longer copies the node's controller input. The slot keeps the
+    node's name (shown on the wire, and as "Value from node" in the
+    mapping's panel) and takes that node's output value, live. The name is
+    only a label; the value is what is sent.
+      - Multi-Source: the value is that half's output, combined as usual.
+      - 7-Axis Transform: the value is that channel's output.
+      - Color Picker: the value (0 to 1) sets that colour value; it is
+        clamped, and the alpha slot only works with Alpha on.
+  * While a node is connected, the channel's own device input is not used.
+    Clear it with the x beside "Value from node", or by dropping the slot's
+    dot in empty space. Any node can be connected, not only controller
+    inputs.
+
+
+Version 0.26.0: sockets on every variable, multi-line Value text, line anchors
+-----------------------------------------------------------------------
+  * Sockets. Every input node has an input socket on its left for each
+    variable it holds and an output socket on its right for each value it
+    makes. Examples: a Logic Gate has A, B, C ... in; a 7-Axis Transform has
+    seven in and seven out (Scale X ... Rotation); a Number has Value, Min
+    and Max in; a Random has Roll, Min and Max in; a List has Index in; a
+    Color Picker has its channels in and out; two axes have one output each.
+  * Wires now run from an output socket to an input socket (a curve), not
+    to the middle of a node. Drag from either end. Dropping on a node's
+    body picks the nearest socket. Dropping in empty space disconnects.
+  * Visibility. Sockets are hidden unless: they are connected, the mouse is
+    over the node, a wire is being dragged (valid targets turn green), or
+    sockets are switched on (View panel: "Show All Sockets", or per node in
+    its panel). Socket names are bigger and only show when the node is
+    selected, while any wire is being dragged, or when names are switched on
+    (View panel "Show All Socket Labels", or per node). The switches are
+    in Advanced Mode.
+  * Value text takes several inputs. Each connection adds a line; the lines
+    are shown top to bottom as "name: value". A spare "+" socket adds a new
+    line. In the node's panel you can rename a line, move it up or down, or
+    remove it. Dropping a wire from a line's socket in empty space removes
+    the line. A Value text that was connected before becomes a list with
+    one line. Text with several lines (including a 7-Axis Transform's seven)
+    now scales to fit the box as you resize it.
+  * 7-Axis Transform: each of the seven variables has a lock in its panel.
+    A locked variable is not used (it stays put and has no handle in the
+    view), so only the ones you want are active.
+  * Lines can snap to a node. Drag the start or end of a line near any of
+    the nine points of a node (four corners, four edge middles, centre);
+    a green ring shows the point it will hold. It is only a look: nothing
+    is sent. The line stays attached when the node moves. Moving the whole
+    line lets go of both ends.
+  * Random Integer: Min and Max can be edited on the node (the lower band:
+    drag or click to type; the upper part still rolls), in its panel, and
+    can also take inputs (Advanced Mode). It rolls a new number every time
+    its Roll input changes from 0 to something else.
+  * Number: Min and Max inputs; List: Index input (Advanced Mode).
+  * Right-click a node > Reset Values puts its values back: Number to its
+    default, List to its first entry, Random to 0 and 1-6, Logic/Math to 0
+    typed values (connections stay), Color to its start colour, axes and
+    7-Axis Transforms to their origin.
+
+
+Version 0.26.1: easier wiring, Value text pass-through
+-----------------------------------------------------------------------
+  * Wires are easier to connect: sockets can be grabbed from further away
+    (and are drawn larger), and a click on a socket now wins over the
+    selection handles around a selected node. Drop a wire on a node's body
+    to use its nearest socket.
+  * Socket labels are bigger.
+  * Value text: its input sockets line up with the lines of text (one row
+    per line, text sized to fit each row and the box's width; narrow boxes
+    shrink the text instead of wrapping). The spare "+" socket sits just
+    under the node.
+  * Value text pass-through: each input line also has an output socket on
+    the right. It gives that line's value unchanged, so you can feed it to
+    other nodes. If you re-wire or reorder the Value text's inputs, the
+    outputs follow their line; removing a line empties anything connected
+    to its output.
+  * 7-Axis (and any multi-line) text now scales to the width of the box as
+    well as its height.
+
+
+Version 0.26.2: clearer 7-Axis socket names
+-----------------------------------------------------------------------
+  * The sockets of a 7-Axis Transform (inputs and outputs) are now called
+    ScaleX, ScaleY, PositX, PositY, ShearX, ShearY and Rotate. Value text
+    lines connected to them use the same names.
+
+
+Version 0.27.0: hooks for other add-ons
+-----------------------------------------------------------------------
+  * New module `api.py`: a small interface other add-ons can use. It has
+    no effect and no cost when nothing uses it, and no new settings.
+  * Finding it (works wherever BlendJoy is installed):
+        api = bpy.app.driver_namespace.get("blendjoy")   # None: not enabled
+        if api and api.API_VERSION >= 1: ...
+  * Events: "output" (scope, name, value) when a mapping's output changes;
+    "tick" (scopes) after each pass over the mappings; "enable" and
+    "disable". Add with `@api.hook("output", owner="MyAddon")` or
+    `api.add_hook(event, fn, owner)`; remove with `api.remove_hook` or
+    `api.remove_hooks("MyAddon")`.
+  * Reading: `api.get_output(scene_name, mapping_name)` (7-Axis and Color
+    outputs are "Name#SX" ... "Name#A"), `api.outputs(scene_name)`,
+    `api.mapping_names(scene_name)`.
+  * A hook that raises an error is reported in the console, and is switched
+    off after 5 errors, so another add-on can never stop BlendJoy. Keep
+    hooks quick: they run on BlendJoy's timer. Hooks survive a BlendJoy
+    reload; disabling BlendJoy drops them, so add yours when your add-on is
+    enabled (after BlendJoy).
+  * This version only reads and listens. If you want add-ons to also add
+    node types, feed values in, or add menu items, tell me what you have in
+    mind and it can be added to the same interface.
+
+
+Version 0.28.0: Time and Frame Number mappings
+-----------------------------------------------------------------------
+  * Two new mapping sources (Advanced Mode, in the Source list and in the
+    node editor's Add > Advanced Inputs). Neither reads a controller, so
+    neither has Learn or input sockets; each has one output.
+  * Time: reads the computer's clock. "Value" picks the output: Year, Month,
+    Day, Hour (0-23), Minute, Second, Week of Year (ISO week), Day of Year,
+    or Minute of Day (0-1439). Time Zone defaults to UTC; pick another
+    offset, or "This Computer's Time Zone". "Daylight Saving" adds one hour
+    to the chosen zone (it is not used with the computer's own zone, which
+    already includes it). For several parts at once, add several Time
+    mappings.
+  * Frame Number: "Follow Timeline" outputs the scene's current frame.
+    "Loop Through a Range" counts from First to Last (or the scene's frame
+    range with "Use Scene Range") and starts again, one step every time the
+    timeline moves a frame, counting Up (starting at First) or Down
+    (starting at Last). It counts in both play directions and when you
+    step or scrub. Right-click the node > Reset Values starts the count
+    again.
+  * Both output whole numbers to drivers, and can feed Math, Logic, Number
+    and other nodes through their output socket.
+
+
+Version 0.28.1: Frame Number loop stays in step with the playhead
+-----------------------------------------------------------------------
+  * In "Loop Through a Range" the number is now worked out from the frame
+    itself instead of being counted up from the frames passed, so dragging
+    or jumping the playhead anywhere gives the same answer every time. The
+    scene's first frame is the first step: with a range of 1 to 5 and a
+    scene starting at frame 1, frames 1, 2, 3, 4, 5, 6 give 1, 2, 3, 4, 5, 1,
+    and frame 1 always gives the first number (the last when counting
+    Down). Before the first frame it counts the other way round.
+  * Reset Values on a Frame Number no longer has anything to reset.
+
+
+Version 0.29.0: Time shows its time and outputs every part; timed frame loops
+-----------------------------------------------------------------------
+  * Time: "Show" picks what the node writes on itself: the chosen number,
+    the full date and time (2026-12-10 21:45:30), or a format of your own
+    (Custom Format: %Y year, %m month, %d day, %H hour, %M minute, %S
+    second, %j day of year, %I 12-hour, %p AM/PM, %A weekday name, %B month
+    name; an invalid format shows "?"). It uses the chosen time zone.
+  * Time outputs every part at once. The node has an output socket for each:
+    Year, Month, Day, Hour, Minute, Second, Week, DayOfYear, MinOfDay (the
+    drivers are "Name#YEAR", "Name#MONTH" ... "Name#MOD"; right-click the
+    node > Copy as New Driver lists them). The mapping's own output is
+    still the one picked in "Value". A Value text connected to a Time node
+    lists all nine.
+  * Frame Number has a third mode, "Loop by Time": it counts through the
+    range with the clock, one step every "Seconds per Step", whether or not
+    the timeline moves. Up or Down, and Use Scene Range, work as before.
+    Reset Values starts the count again.
+
+
+Version 0.30.0: Time: day of week, season, moon, calendars
+-----------------------------------------------------------------------
+  * New Time values (also output sockets / drivers "Name#WDAY", "#SEASON",
+    "#MOON", "#MOONP", "#MOONI"):
+      - Day of Week, 1 to 7, counted from "First Day of Week" (Sunday by
+        default, so Sunday is 1).
+      - Season, 1 Spring, 2 Summer, 3 Autumn, 4 Winter. Choose the
+        Hemisphere (the south is half a year apart) and whether seasons are
+        Meteorological (whole months, spring = March to May) or
+        Astronomical (from about 20 Mar, 21 Jun, 22 Sep, 21 Dec).
+      - Moon Phase, 0 to 1 through the cycle (0 new moon, 0.5 full moon);
+        Moon Stage, 1 to 8 (New, Waxing Crescent, First Quarter, Waxing
+        Gibbous, Full, Waning Gibbous, Last Quarter, Waning Crescent);
+        Moon Lit, 0 to 1 (how much is lit). The moon is worked out from the
+        average lunar month, so it is right to about half a day, and it
+        does not depend on the time zone.
+  * Calendar: Year, Month, Day, Day of Year and Week can be counted in other
+    calendars: Julian, Islamic (tabular Hijri; it can differ by a day from
+    moon-sighting or Umm al-Qura), Persian (Solar Hijri, arithmetic),
+    Hebrew (months numbered from Nisan = 1, Tishri = 7; the year changes at
+    Tishri), Coptic, Ethiopian, Buddhist Era, Minguo and Japanese Era
+    (era year). Nothing needs installing for those.
+  * These need a Python package installed into Blender's own Python (then
+    restart Blender): Chinese lunisolar -> "lunardate"; Indian National,
+    Bahai and French Republican -> "convertdate". Until then the node uses
+    the Gregorian date and its panel says which package to install. (These
+    four could not be tried here with the real packages.)
+  * Custom Format: %Y %y %m %d %B %b use the chosen calendar (month names
+    for the Islamic, Persian, Hebrew, Coptic and Ethiopian calendars); %K is
+    the season name, %L the moon stage name; the rest are the usual strftime
+    codes (%A weekday, %H, %M, %S, %j, %p ...).
+
+
+Version 0.30.1: 12 / 24 hour clock; Degrees on every mapping
+-----------------------------------------------------------------------
+  * Time: "12 Hour Clock" makes Hour count 1 to 12 and writes the full time
+    with AM / PM. A new AM / PM output ("Name#PM", 0 before noon, 1 from
+    noon) tells which half of the day. A Custom Format is written as typed
+    (%I is the 12-hour hour, %H the 24-hour one, %p AM / PM). Minute of Day
+    always counts from midnight.
+  * Degrees is now a switch on every kind of mapping. The mappings that
+    read a controller already had it; it is now also on Number, List,
+    Random Integer, Color Picker, Logic Gate, Comparator, Math, Time,
+    Frame Number and Multi-Source. With it on, the node's value is read as
+    degrees and drivers get radians (value x pi / 180), the same as for an
+    axis. Time applies it to all its outputs, a Color Picker to all its
+    values, and a Multi-Source to the combined result. (7-Axis Transform
+    channels have it per channel, as before.) Nodes that read the mapping
+    see the radians, as they do for any other mapping.
+
+
+Version 0.31.0: layout nodes, list filters, Time Mapping, scene time, Expression
+-----------------------------------------------------------------------
+  * Logic gates, Comparators and Math nodes added from the layout's Add
+    menu now live only in the layout: they do not get an entry in the
+    mapping list. Select the node and its settings (operation, inputs,
+    expression, Degrees) are in the node's sidebar. Removing the node
+    removes its mapping too (unless another node shows it); duplicating
+    the node gives the copy a mapping of its own. To see them in the list
+    anyway, turn on the Layout Nodes filter button.
+  * Filter buttons above the mapping list (Advanced Mode): Controllers,
+    Values, Logic and Math, Time, Layout Nodes. Each hides or shows its
+    category (they combine with the controller filter and the name
+    search). Time and Layout Nodes start off.
+  * Time Mapping panel (Advanced Mode): the settings every time variable
+    shares are kept here - clock or scene time, time zone, daylight
+    saving, calendar, 12 / 24 hour, first day of the week, hemisphere and
+    season mode. Below them is the list of variables. "+" offers only the
+    variables that do not exist yet (Year, Month, Day, Hour, Minute,
+    Second, Week of Year, Day of Year, Minute of Day, Day of Week, Season,
+    Moon Phase, Moon Stage, Moon Lit, AM / PM): one of each. Each variable
+    is one mapping with one output, and has its own Show / Format and
+    Degrees. In the layout, Add > Time Mapping makes the variable if it
+    is missing and puts a node for it (as many nodes as you like).
+    Time mappings made before 0.31.0 keep their 15 outputs and are shown
+    under the Time filter, but their zone / calendar / 12-hour settings
+    now come from the Time Mapping panel (set them there again).
+  * Scene Time: choose "Scene Time" at the top of the panel and enter the
+    date and time that frame 1 has. The time then moves on with the
+    timeline and the scene's frame rate (24 fps: one second every 24
+    frames), so scrubbing back to frame 1 always gives the time you set.
+    The time you enter is already in the chosen zone (daylight saving is
+    not added). A date that does not exist (31 February) uses the last
+    day of that month.
+  * Multi-Source: Combine has a new "Expression" choice. Write a formula
+    of A and B (the two inputs), for example  max(A, B) - min(A, B)  or
+    A * 0.5 + B * 0.5 . It uses the same functions as the Math node. A bad
+    expression is shown in red and gives 0. (The same Combine list on an
+    Advanced Input has it too, limited to -1..1.)
+  * Fixed: adding a Color Picker (and other new node kinds) from the Add
+    menu failed with an "enum RECT not found" error.
+  * The controller view no longer shows Blender's own Add menu (other
+    add-ons put entries in it that do not belong here); BlendJoy's own Add
+    menu is the only one.
+
+
+Version 0.31.1: less header redrawing
+-----------------------------------------------------------------------
+  * The controller view's live updates now redraw the view and its
+    sidebar only, not the editor's header. Before, the header was redrawn
+    about 30 times a second, so an error raised by another add-on's header
+    items (for example Node Annotator, whose operator check fails when the
+    editor has no node tree open, as in this view) was repeated endlessly.
+
+
+Version 0.31.2: Time settings follow the configuration; Time sockets; view tree
+-----------------------------------------------------------------------
+  * The Time Mapping panel's settings (time zone, calendar, Scene Time...)
+    are now read from the configuration you are editing (a collection's
+    own, if you chose one), not always from the scene. Before, changing
+    them while a collection configuration was shown had no effect.
+  * Time nodes with all their outputs (made before 0.31.0, or from the
+    Time source list) have an "Outputs (sockets)" box in their settings:
+    switch off the outputs you do not need. A switched-off output has no
+    socket on the node and nothing is written for it. (Variables made in
+    the Time Mapping panel have one output already.)
+  * The controller view now holds an empty node tree of its own, so other
+    add-ons that read the editor's tree (Node Annotator) stop raising
+    errors in it. It is created for you when a view opens.
+
+
+Version 0.31.3: Math / Logic / Comparator nodes named by their operation
+-----------------------------------------------------------------------
+  * A Logic, Comparator or Math node added from the layout is named after
+    what it does: "Add", "Multiply", "AND", "Greater Than", "Expression"
+    ... (a number is added when the name is taken: "Add 2"). When you
+    change its operation, the name follows (Add -> Multiply) as long as
+    you have not typed a name of your own.
+  * Node settings (Advanced Mode): "Show Socket Values" (next to the
+    socket dots) writes the number at each socket: what an input reads
+    (or the number typed into it) and what the output gives. It works on
+    any node that has sockets. "Show Expression" (Math nodes set to an
+    expression) writes the expression under the value on the node.
+  * Renaming a mapping now also updates the nodes that show it and the
+    inputs of other nodes that read it (before, those kept the old name).
+  * (0.31.4) A mapping made in the Driver Mappings list takes its name
+    from the function too: when its source is set to a Logic Gate,
+    Comparator or Math node while it still has the default "Input" name,
+    it is renamed ("Add", "AND", "Greater Than"), and follows later
+    changes of the operation like the layout nodes do.
+  * (0.31.5) In Advanced Mode the "+" above the Driver Mappings list opens
+    a menu of the kinds of mapping (Empty Input, Controller Inputs,
+    Advanced Inputs, Logic Gates), like the one in the Time Mapping panel.
+    The new mapping is made with that source (and named from it: Axis,
+    Add, AND ...). Without Advanced Mode "+" adds an empty mapping as
+    before.
+
+
+Version 0.32.0: Smoothing node
+-----------------------------------------------------------------------
+  * New mapping source "Smoothing" (Add > Advanced Inputs > Smoothing in
+    the layout, or "+" above the mapping list). It has one input (a
+    socket, or pick a mapping in the Input field; with nothing connected
+    it follows the typed number). When the input changes, the output does
+    not jump: it moves from where it is now to the new value over "Time"
+    seconds. Time 0 follows at once.
+  * Curve: Linear, Smooth (gentle start and end), Ease Out (fast start,
+    gentle end) or Ease In. "Change Needed" is how far the input must move
+    to count as a change (smaller wobbles are ignored). A new change
+    during a move starts from the output's current value, so a moving
+    input is followed with a soft lag. The first value is taken as it is.
+  * Degrees works as on the other nodes. Reset Values forgets the move.
+
+
+Version 0.32.1: Smoothing - Wrap Around
+-----------------------------------------------------------------------
+  * Smoothing has a "Wrap Around" switch for values that go round in a
+    circle, such as the second hand of a clock. With it on, a move takes
+    the short way round: from 354 degrees to 0 it goes forward through
+    360 instead of sweeping back through 180, and the output comes back
+    to 0 at the top. "Wraps At" is where it comes round (360 for degrees,
+    60 for seconds). The input is read in the units it arrives in, before
+    Degrees is applied.
+
+
+Version 0.32.2: Smoothing - rise / fall times and the ramp curves
+-----------------------------------------------------------------------
+  * Smoothing has the same options as the Ramp on controller inputs:
+    "Separate Rise / Fall" gives one time for moving up and another for
+    moving down, and Curve now offers Linear, Ease In-Out, Ease Out, Ease
+    In, Sine, Exponential and Overshoot (goes a little past the new
+    value, then settles). Time still means seconds per move, whatever the
+    distance.
+
+
+Version 0.32.3: Smoothing - Wrap Around units
+-----------------------------------------------------------------------
+  * Wrap Around now has a "Wraps At" choice: Automatic, 360 (degrees),
+    2 pi (radians) or Custom. Automatic wraps at 360, but at 2 pi when the
+    mapping feeding the node has Degrees switched on (it then sends
+    radians, so a hand at 354 degrees is 6.18 and a wrap at 360 would
+    never happen). Custom is the old number field (60 for seconds).
+
+
+Version 0.33.0: Pause and Off for Time Mappings
+-----------------------------------------------------------------------
+  * The Time Mapping panel has a "Pause" button and an On checkbox in its
+    header. Pause freezes the clock: every Time Mapping variable (and the
+    text on the Time nodes, and the moon) holds its current value, with
+    Scene Time too. Pressing it again catches up with the real time (or
+    the timeline) at once.
+  * Off (the checkbox) sets every Time Mapping variable to 0 (the nodes
+    write 0, or "--" for a full date). Switching it on again updates all
+    of them at once.
+
+
+Version 0.34.0 - Time moves to its own add-on
+---------------------------------------------
+BlendJoy and its add-ons are now independent: each can be installed,
+updated or removed without the other, and they talk through a small
+interface (BlendJoy publishes it as bpy.app.driver_namespace["blendjoy"]).
+
+  * All Time features are gone from BlendJoy (the Time Mapping section,
+    Time nodes and the clock). They live in the new add-on "BlendJoy
+    Time" (blendjoytime). With it installed, its panel appears under
+    BlendJoy; each variable (Year, Hour, Moon Phase...) exists once and
+    becomes an ordinary mapping you can wire to anything.
+  * Frame Number stays in BlendJoy.
+  * New mapping source "Add-on Value": a number published by an add-on.
+    You pick nothing here; add-ons create these mappings themselves.
+    Smoothing, Degrees, Combine and the layout all work on them.
+    Without the add-on running, the mapping holds its last value.
+  * Files made with 0.31 to 0.33: their Time mappings load as Add-on
+    Values with no add-on. When BlendJoy Time is installed it takes them
+    over, together with the time settings (zone, calendar, pause...).
+  * The "+" menu and the layout Add menu list any menu an add-on adds.
+
+For add-on authors (API version 2): register_provider, set_value,
+set_text, add_hook("pre_tick", fn) (called right before each pass),
+add_menu, create_mapping / find_mapping / get_mapping / remove_mapping,
+place_node, get_output, unregister_provider. See the api.py docstring.
+
+
+Version 0.34.1
+--------------
+  * Fixed "Poll error: 'pre_tick'" when BlendJoy ran alone (after updating
+    without restarting Blender, an older copy of the add-on interface was
+    still loaded and lacked the new event). The tick loop now tolerates it.
+    Restarting Blender once after updating is still advisable.
+
+
+Version 0.34.2
+--------------
+  * Add-ons such as TimeDrivers can find BlendJoy again after a file is
+    opened. Blender empties its driver namespace whenever a file loads
+    (the startup file too), which removed BlendJoy's add-on interface, so
+    other add-ons reported BlendJoy as not running. BlendJoy now puts the
+    interface back after every load.
+  * The Time features live in the separate TimeDrivers add-on, which
+    replaces BlendJoy Time and takes over its files.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""BlendJoy: the Color Picker element of the controller view (Advanced
+"""BlendJoy: the Color Picker node of the controller view (Advanced
 Mode). Four looks (wheel, simple, bars, advanced) share one layout, which
 both the drawing and the clicking use."""
 
@@ -84,7 +84,7 @@ def set_comp(m, model, idx, t):
 # ---- the layout (element frame, y up) -----------------------------------
 
 def geom(e, m):
-    """Where every part of the element sits: {"label", "wheel": (cx, cy, r),
+    """Where every part of the node sits: {"label", "wheel": (cx, cy, r),
     "strip": rect, "swatch": rect, "bars": [(i, rect)], "tabs": [(model,
     rect)], "hex": rect}. A rect is (x0, y0, x1, y1)."""
     pad = 4.0
@@ -178,7 +178,7 @@ def _inside(rect, px, py):
 
 
 def hit(e, m, px, py):
-    """The part of the element at (px, py): ("WHEEL",), ("STRIP",),
+    """The part of the node at (px, py): ("WHEEL",), ("STRIP",),
     ("BAR", i), ("TAB", model), ("HEX",) or None."""
     g = geom(e, m)
     if g["eye"]:                        # the whole element is dragged
@@ -212,7 +212,7 @@ def hit(e, m, px, py):
 
 def bar_model(e, m):
     """The bars (and the tabs of the Advanced look) show the mapping's own
-    model, so the element and the mapping always agree."""
+    model, so the node and the mapping always agree."""
     return m.col_model
 
 
@@ -264,7 +264,7 @@ def _smooth():
 
 
 def _tris(reg, pts, cols):
-    """Triangles with a colour at each corner (element frame points)."""
+    """Triangles with a colour at each corner (node frame points)."""
     if not pts:
         return
     sh = _smooth()
@@ -325,7 +325,7 @@ def _wheel(reg, cx, cy, r, k, v):
 
 
 def _hovered(s, e):
-    """Is the pointer over this element (its buttons show then)?"""
+    """Is the pointer over this node (its buttons show then)?"""
     i = _V()._over["idx"]
     items = getattr(s, "vis_elems", None)
     try:
@@ -543,7 +543,7 @@ def _txt(reg, V, x, y, txt, size, k, bg, align="mid"):
 
 
 def _fit_size(reg, texts, w, h, hfrac=0.62, wfrac=0.9):
-    """The biggest text size at which every string fits a box w by h (element
+    """The biggest text size at which every string fits a box w by h (node
     units), looked at on screen."""
     import blf
     a = reg(0.0, 0.0)
@@ -570,7 +570,7 @@ def _bar_stops(m, model, i):
 
 
 def draw(sc, s, e, m, reg, k):
-    """Draw the Color Picker element."""
+    """Draw the Color Picker node."""
     from . import widgets as W
     V = _V()
     fill, edge = V._elem_colors(e, 0.0)
@@ -715,7 +715,7 @@ def draw(sc, s, e, m, reg, k):
 # ---- clicking ------------------------------------------------------------
 
 def begin(op, context, event, sc, s, i, m, px, py):
-    """A click on a Color Picker element of a locked layout (or with Alt)."""
+    """A click on a Color Picker node of a locked layout (or with Alt)."""
     e = s.vis_elems[i]
     part = hit(e, m, px, py)
     if part is None:
@@ -879,7 +879,7 @@ _want = set()       # Eyedroppers (by mapping name) that have just been moved
 
 
 def request_for(s, elems):
-    """Elements that were just moved with the mouse: the Eyedroppers among
+    """Nodes that were just moved with the mouse: the Eyedroppers among
     them read the colour at their new place."""
     for x in elems:
         if x.kind == "INPUT" and x.mapping:
@@ -899,7 +899,7 @@ def go_home(e, m=None):
 
 
 def pic_of(s, e):
-    """The picture element an Eyedropper is locked to, or None."""
+    """The picture node an Eyedropper is locked to, or None."""
     if not (e.eye_lock_pic and e.eye_pic_eid):
         return None
     for o in s.vis_elems:
@@ -909,7 +909,7 @@ def pic_of(s, e):
 
 
 def eye_clamp(s, e, m, x, y):
-    """Where the element may go: inside its travel limits (from home) and,
+    """Where the node may go: inside its travel limits (from home) and,
     when locked to a picture, with the crosshair inside that picture."""
     if not e.eye_unlimited and e.eye_home_set:
         x = min(max(x, e.eye_hx - e.eye_l), e.eye_hx + e.eye_r)
@@ -924,7 +924,7 @@ def eye_clamp(s, e, m, x, y):
 
 
 def eyes_of(s, uid):
-    """[(index, element, mapping)] of the Eyedropper elements of a tab."""
+    """[(index, node, mapping)] of the Eyedropper nodes of a tab."""
     V = _V()
     out = []
     for ei, e in enumerate(s.vis_elems):
@@ -1077,7 +1077,7 @@ class JOYDRIVER_OT_eye(Operator):
 
         def draw_menu(menu, ctx):
             if not pics:
-                menu.layout.label(text="This tab has no Image elements")
+                menu.layout.label(text="This tab has no Image nodes")
             for k, name in pics:
                 menu.layout.operator("joydriver.eye_pic",
                                      text=name).index = k

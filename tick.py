@@ -11,6 +11,8 @@ from .common import (_advanced, _all_owners, _carrier, _config_muted, _dev, _mir
 from . import linuxinput, midiinput
 from .devices import _init, _learn, _rescan, _shutdown, _sync_slots
 from .icons import _icons_poll
+from .nodes import pass_sync as _pass_sync
+from . import api as _api
 from .processing import (_process, _sub_key, _tr_chan, _TR_TAGS, _COL_ALL, _COLOR_CH,
                          _wave_state, _anim_state)
 from .banks import _ensure_banks, _learn_switch, _process_switches
@@ -106,10 +108,16 @@ def _tick_impl():
     srcs = _sources(scenes)             # each scene's, then its collections'
     adv = _advanced()
     _rt["cfgs"] = {src.name: src.joydriver for src in srcs}
+    if _api._hooks.get("pre_tick"):         # add-ons publish their values now
+        _api.fire("pre_tick", [src.name for src in srcs])
     for sc in srcs:
         sj = sc.joydriver
         carrier = _carrier(sc)
         linked = sc.linked              # read-only: nothing is stored in it
+        try:
+            _pass_sync(sc.name, sj)
+        except Exception:  # noqa: BLE001 (a view that is not set up yet)
+            pass
         if not linked:
             _migrate_step_limit(sj)
             _migrate_limits(sj)
@@ -210,7 +218,7 @@ def _tick_impl():
                         waiting = True
                 if waiting:
                     continue
-            if m.source in ("NUMBER", "LIST") and (
+            if m.source in ("NUMBER", "LIST", "RANDOM") and (
                     m.ctl.learning or m.ctl.learning2):
                 skey = _sub_key(key, "CTL")
                 learning_keys.add(skey)
@@ -269,11 +277,15 @@ def _tick_impl():
                     _rt["linked_err"][sc.name] = repr(ex)
                     mirrors.remove(mt)
             if changed:
+                if _api._hooks.get("output"):
+                    _api.fire("output", sc.name, m.name, carrier.get(m.name))
                 dirty = True
                 if carrier not in dirty_carriers:
                     dirty_carriers.append(carrier)
                 if _rt["stats"] is not None:
                     _rt["stats"]["writes"] += 1
+    if _api._hooks.get("tick"):
+        _api.fire("tick", [sc.name for sc in srcs])
     for k in [k for k in _rt["base"] if k not in learning_keys]:
         del _rt["base"][k]
     for k in [k for k in _rt["learn_pend"] if k not in learning_keys]:

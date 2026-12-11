@@ -126,8 +126,8 @@ def _migrate_curves(s):
 
 
 def _migrate_elem_banks(s):
-    """Elements used to follow their mapping's bank by dimming; they now have
-    a bank of their own. Input elements start in their mapping's bank, the
+    """Nodes used to follow their mapping's bank by dimming; they now have
+    a bank of their own. Input nodes start in their mapping's bank, the
     rest in All."""
     if s.elem_bank_mig:
         return

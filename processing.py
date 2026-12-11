@@ -497,7 +497,7 @@ def _rate_step(m, key, now, min_change, cur, rate, k, to_origin=False):
 
 
 def _virt_axis_val(key, real=False):
-    """The value a dragged axis element gives, or None when a real axis's
+    """The value a dragged axis node gives, or None when a real axis's
     override has run out (an encoder-style speed that stopped)."""
     val = _rt["virt_axis"].get(key, 0.0)
     exp = _rt["virt_axis_exp"].get(key)
@@ -651,6 +651,11 @@ def _number_step(m, key, now, min_change, cur):
     """Number: its value is the stored number, changed by the controller
     input (if any), and the controller view."""
     v = m.num_value
+    if m.num_src:                       # follows another mapping's output
+        from .nodes import ref_value
+        r = ref_value(key[0], m.num_src)
+        if r is not None:
+            v = r
     if m.num_ctrl:
         rate, steps, dt = _ctrl_events(m.ctl, key, now, "num")
         whole = m.num_int
@@ -667,25 +672,99 @@ def _number_step(m, key, now, min_change, cur):
         if steps:
             v += steps * (max(1.0, round(m.num_step)) if whole
                           else m.num_step)
+    lo, hi = m.num_min, m.num_max
+    if getattr(m, "num_min_src", "") or getattr(m, "num_max_src", ""):      # limits from other mappings
+        from .nodes import ref_value
+        r = ref_value(key[0], getattr(m, "num_min_src", ""))
+        lo = lo if r is None else r
+        r = ref_value(key[0], getattr(m, "num_max_src", ""))
+        hi = hi if r is None else r
     if not m.num_uncap_max:
-        v = min(m.num_max, v)
+        v = min(hi, v)
     if not m.num_uncap_min:
-        v = max(m.num_min, v)
+        v = max(lo, v)
     if m.num_int:
         v = float(round(v))
     if v != m.num_value:
         m.num_value = v
-    if (not m.num_uncap_min and not m.num_uncap_max
-            and m.num_max > m.num_min):
-        m.out_min, m.out_max = m.num_min, m.num_max
+    if (not m.num_uncap_min and not m.num_uncap_max and hi > lo):
+        m.out_min, m.out_max = lo, hi
     _rt["raw"][key] = v
     return v, (cur is None or v != cur)
+
+
+def _random_hit(m, key, now):
+    """True when something asked for a roll: a click on the node, a press of
+    the controller input, or of the virtual trigger."""
+    hit = False
+    if key in _rt["rnd_hit"]:
+        _rt["rnd_hit"].discard(key)
+        hit = True
+    st = _rt["ctrl"].setdefault((key, "rnd"), {"down": False, "vdown": False})
+    if m.rnd_ctrl:
+        sub = m.ctl
+        if sub.source == "ENCODER":
+            ticks, _speed = _enc_take(sub, (key, "rnd"), now)
+            hit = hit or bool(ticks)
+        else:
+            r = _read(sub)
+            down = r is not None and abs(r[0]) > 0.5
+            hit = hit or (down and not st["down"])
+            st["down"] = down
+    if getattr(m, "rnd_src", ""):                       # rolls whenever it leaves 0
+        from .nodes import ref_value
+        r = ref_value(key[0], getattr(m, "rnd_src", ""))
+        r = 0.0 if r is None else r
+        prev = st.get("prev")
+        if prev is not None and prev == 0.0 and r != 0.0:
+            hit = True
+        st["prev"] = r
+    if m.rnd_map:
+        vd = _rt["virt_map"].get((key[0], m.rnd_map), 0) > 0
+        hit = hit or (vd and not st["vdown"])
+        st["vdown"] = vd
+    return hit
+
+
+def _random_range(m, key):
+    """(lowest, highest) a Random Integer can roll: its own Minimum and
+    Maximum, or those of the mappings connected to them."""
+    from .nodes import ref_value
+    lo, hi = m.rnd_min, m.rnd_max
+    r = ref_value(key[0], getattr(m, "rnd_min_src", ""))
+    lo = lo if r is None else r
+    r = ref_value(key[0], getattr(m, "rnd_max_src", ""))
+    hi = hi if r is None else r
+    lo, hi = int(round(lo)), int(round(hi))
+    return (lo, hi) if lo <= hi else (hi, lo)
+
+
+def _random_step(m, key, now, min_change, cur):
+    """Random Integer: holds the last number rolled; a trigger rolls a new
+    one from Minimum..Maximum."""
+    v = int(m.rnd_value)
+    if _random_hit(m, key, now):
+        lo, hi = _random_range(m, key)
+        if hi > lo and not m.rnd_repeat and lo <= v <= hi:
+            n = random.randint(lo, hi - 1)      # skip the current number
+            v = n + 1 if n >= v else n
+        else:
+            v = random.randint(lo, hi)
+        m.rnd_value = v
+    _rt["raw"][key] = float(v)
+    return float(v), (cur is None or float(v) != cur)
 
 
 def _list_step(m, key, now, min_change, cur):
     """List: the output is the value of the selected choice."""
     n = len(m.lst_items)
     i = m.lst_index
+    if getattr(m, "lst_src", "") and n:                 # the index comes from a mapping
+        from .nodes import ref_value
+        r = ref_value(key[0], getattr(m, "lst_src", ""))
+        if r is not None:
+            i = int(round(r))
+            i = i % n if m.lst_wrap else i
     if m.lst_ctrl and n:
         _rate, steps, _dt = _ctrl_events(m.ctl, key, now, "lst")
         if steps:
@@ -700,17 +779,47 @@ def _list_step(m, key, now, min_change, cur):
     return v, (cur is None or v != cur)
 
 
+def _link_value(m, key):
+    """The output value of the node connected to an input, else 0."""
+    from .nodes import ref_value
+    v = ref_value(key[0], m.link)
+    return 0.0 if v is None else v
+
+
+def _link_step(m, key, cur):
+    """An input with a node connected to it sends just that node's value."""
+    v = _link_value(m, key)
+    _rt["raw"][key] = v
+    return v, (cur is None or v != cur)
+
+
 def _step_input(m, key, now, min_change, cur, carrier):
     """Run one input (a mapping, or one half of a Multi-Source) through its
     pipeline: read, dead zone, invert, curve, range, then the transition.
     `cur` is the input's previous output (None on the very first run).
     Returns None when the input holds its value, else (value, changed)."""
+    if getattr(m, "link", ""):
+        return _link_step(m, key, cur)
     if m.source == "BUTTON_SET":
         return _set_step(m, key, now, min_change, cur)
     if m.source == "NUMBER":
         return _number_step(m, key, now, min_change, cur)
     if m.source == "LIST":
         return _list_step(m, key, now, min_change, cur)
+    if m.source == "RANDOM":
+        return _random_step(m, key, now, min_change, cur)
+    if m.source in ("LOGIC", "COMPARE", "MATH"):
+        from . import nodes
+        return nodes.step(m, key, now, min_change, cur)
+    if m.source == "FRAME":
+        from . import frames
+        return frames.step(m, key, now, min_change, cur)
+    if m.source == "EXTERNAL":
+        from . import external
+        return external.step(m, key, now, min_change, cur)
+    if m.source == "SMOOTH":
+        from . import nodes
+        return nodes.smooth_step(m, key, now, cur)
     if m.source == "ENCODER" and getattr(m, "hat_mode", "") == "ANGLE":
         return _angle_step(m, key, now, min_change, cur)
     wave = m.source in ("WAVE", "ANIM")
@@ -891,6 +1000,12 @@ def _step_input(m, key, now, min_change, cur, carrier):
     return cur, False
 
 
+# Sources whose value is not an input run through an output range: their
+# Degrees switch scales the finished value.
+_DEG_SOURCES = ("NUMBER", "LIST", "RANDOM", "LOGIC", "COMPARE", "MATH",
+                "FRAME", "SMOOTH", "EXTERNAL")
+
+
 def _process(m, key, min_change, carrier):
     if m.source == "MULTI":
         return _process_multi(m, key, min_change, carrier)
@@ -904,15 +1019,22 @@ def _process(m, key, min_change, carrier):
             cur = float(carrier.get(m.name, m.value))
         except (TypeError, ValueError):
             cur = m.value
-    res = _step_input(m, key, time.perf_counter(), min_change, cur, carrier)
+    # Number, List, Random, the logic and math nodes and Frame Number have no
+    # output range, so Degrees turns their value (read as degrees) into the
+    # radians drivers get. `cur` is the last output, already in radians.
+    k = _out_scale(m) if m.source in _DEG_SOURCES else 1.0
+    res = _step_input(m, key, time.perf_counter(), min_change,
+                      cur if k == 1.0 or cur is None else cur / k, carrier)
     if res is None or not res[1]:
         return False
-    _rt["out"][key] = res[0]
-    if m.source == "NUMBER" and m.num_int:
+    val = res[0] * k
+    _rt["out"][key] = val
+    if k == 1.0 and ((m.source == "NUMBER" and m.num_int)
+                     or m.source in ("RANDOM", "FRAME")):
         # an Integer goes to drivers as an int, not a float
-        carrier[m.name] = int(max(-2147483647, min(2147483647, res[0])))
+        carrier[m.name] = int(max(-2147483647, min(2147483647, val)))
     else:
-        carrier[m.name] = res[0]     # plain ID property: no RNA notifier storm
+        carrier[m.name] = val        # plain ID property: no RNA notifier storm
     return True
 
 
@@ -934,6 +1056,8 @@ def _process_transform(m, key, min_change, carrier):
     now = time.perf_counter()
     changed = False
     for tag in _TR_TAGS:
+        if getattr(m, "tr_lock_" + tag.lower(), False):
+            continue                    # a locked variable stays as it is
         ch = _tr_chan(m, tag)
         skey = _sub_key(key, tag)
         cur = _rt["out"].get(skey)
@@ -971,9 +1095,20 @@ def _color_ctrl(m, key, now):
             setattr(m, prop, v)
 
 
+def _color_links(m, key):
+    """Channels with a node connected take that node's value (0 to 1)."""
+    for chn, prop, tag in _COLOR_CH:
+        ch = getattr(m, chn)
+        if not getattr(ch, "link", "") or (tag == "KA" and not m.col_use_alpha):
+            continue
+        v = max(0.0, min(1.0, _link_value(ch, key)))
+        if v != getattr(m, prop):
+            setattr(m, prop, v)
+
+
 def _color_eye(m, key):
     """Eyedropper: take the colour the controller view last read under the
-    crosshair (unless Hold is on). The view only reads while the element is
+    crosshair (unless Hold is on). The view only reads while the node is
     showing, so the colour is held when it is off screen or on another tab
     or bank."""
     if m.col_eye_hold:
@@ -1009,8 +1144,11 @@ def _process_color(m, key, carrier):
         _color_eye(m, key)
     elif m.col_ctrl:
         _color_ctrl(m, key, now)
+    _color_links(m, key)
     changed = False
+    k = _out_scale(m)
     for tag, v in _color_outputs(m):
+        v = v * k
         skey = _sub_key(key, tag)
         cur = _rt["out"].get(skey)
         if cur is None or abs(v - cur) > 1e-6:
@@ -1053,8 +1191,10 @@ def _process_multi(m, key, min_change, carrier):
             vals.append(cur)             # holding: keep its last value
         else:
             return False                 # never produced a value yet
-    result = _combine(m.combine, vals[0], vals[1], clamp=False)
+    result = _combine(m.combine, vals[0], vals[1], clamp=False,
+                      expr=getattr(m, "combine_expr", ""))
     _rt["raw"][key] = result
+    result *= _out_scale(m)             # Degrees: the result is in degrees
     cur = _rt["out"].get(key)
     if cur is None:
         try:
@@ -1143,7 +1283,8 @@ def _return_origin(sc, m, carrier, side=""):
         a = _rt["out"].get(_sub_key(key, "A"))
         b = _rt["out"].get(_sub_key(key, "B"))
         if a is not None and b is not None:
-            res = _combine(m.combine, a, b, clamp=False)
+            res = _combine(m.combine, a, b, clamp=False,
+                           expr=getattr(m, "combine_expr", ""))
             _rt["raw"][key] = res
             _rt["out"][key] = res
             carrier[m.name] = res

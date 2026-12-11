@@ -112,7 +112,7 @@ def shared(mask, count):
 
 
 def bank_items(s, bank, with_zero=False):
-    """(mappings, commands, viewport mappings, tabs, loose elements) that
+    """(mappings, commands, viewport mappings, tabs, loose nodes) that
     belong to `bank`. With `with_zero`, what belongs to bank 0 is added."""
     if with_zero and bank != 0:
         a = bank_items(s, bank)

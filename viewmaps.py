@@ -267,8 +267,8 @@ def _mapping_value(sj, scope, name):
 
 
 def _dragged_axis(sj, scope, v):
-    """The value of an axis element being dragged in the controller view:
-    the element follows a Driver Mapping that reads this axis."""
+    """The value of an axis node being dragged in the controller view:
+    the node follows a Driver Mapping that reads this axis."""
     for m in sj.mappings:
         if (m.source == "AXIS" and not getattr(m, "virtual", False)
                 and m.device == v.device and m.index == v.index):

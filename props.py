@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """BlendJoy: property groups and their update callbacks."""
 
+import re
 import bpy
 from bpy.props import (
     BoolProperty,
@@ -87,6 +88,8 @@ def _name_update(self, context):
                 a.virtual = new
             if a.scrub_mapping == old:
                 a.scrub_mapping = new
+    if old and old != new:
+        _rewrite_node_refs(sc.joydriver, old, new)
     self.prev_name = new
 
 
@@ -123,6 +126,16 @@ def _source_update(self, context):
         _set_sync(self)
     if new == "TRANSFORM" and not self.tr_init:
         _tr_init(self)
+    if new in ("LOGIC", "COMPARE", "MATH") and not self.nd_init:
+        self.nd_init = True
+        if new == "LOGIC":
+            self.nd_count = 2 if self.nd_op != "NOT" else 1
+        _nd_count_update(self, context)
+    if new in ("LOGIC", "COMPARE", "MATH") and not self.nd_auto \
+            and re.fullmatch(r"Input([. ]\d+)?", self.name):
+        _give_auto_name(self, context)      # still the default name
+    elif new in ("LOGIC", "COMPARE", "MATH") and self.nd_auto:
+        _nd_rename(self, context)
     if old != new:
         if (self.out_min, self.out_max) == _default_range(
                 old, self.out_degrees):
@@ -175,7 +188,9 @@ def _mute_cfgs_update(self, context):
 _SRC_NUMBER = {"AXIS": 0, "BUTTON": 1, "HAT_X": 2, "HAT_Y": 3, "WAVE": 4,
                "BUTTON_PAIR": 5, "ENCODER": 6, "BUTTON_SET": 7,
                "TRANSFORM": 8, "MULTI": 9, "ANIM": 10, "NUMBER": 11,
-               "LIST": 12, "COLOR": 13}
+               "LIST": 12, "COLOR": 13, "RANDOM": 14,
+               "LOGIC": 15, "COMPARE": 16, "MATH": 17, "EXTERNAL": 18, "FRAME": 19,
+               "SMOOTH": 20}
 _SIMPLE_SOURCES = ("AXIS", "BUTTON", "HAT_X", "HAT_Y")
 _source_cache = []
 
@@ -228,9 +243,9 @@ def _source_items(multi):
         items.append(
             ("TRANSFORM", "7-Axis Transform",
              "Seven channels (scale X/Y, position X/Y, shear X/Y, rotation) "
-             "that move, scale, shear and turn an element in the "
+             "that move, scale, shear and turn a node in the "
              "controller view. Each channel is virtual (dragged with the "
-             "element's handles) or reads an axis, hat, button pair or "
+             "node's handles) or reads an axis, hat, button pair or "
              "encoder"))
         items.append(
             ("ANIM", "Animation",
@@ -250,6 +265,35 @@ def _source_items(multi):
              "A colour (RGB, HSV or HSL) with several outputs, picked in "
              "the controller view or changed with inputs"))
         items.append(
+            ("RANDOM", "Random Integer",
+             "A whole number picked at random from a range each time it is "
+             "triggered: by a click on its node, a mapped input or a "
+             "virtual button"))
+        items.append(
+            ("LOGIC", "Logic Gate",
+             "AND, OR, NOT, XOR, NAND, NOR or XNOR of other mappings: "
+             "outputs 1 or 0"))
+        items.append(
+            ("COMPARE", "Comparator",
+             "Compare two inputs (>, <, =, \u2265, \u2264, \u2260): "
+             "outputs 1 or 0"))
+        items.append(
+            ("MATH", "Math",
+             "Calculate with several inputs (add, multiply, min, max ...) "
+             "or with an expression such as A * B + sin(C)"))
+        items.append(
+            ("EXTERNAL", "Add-on Value",
+             "A value another add-on supplies (for example the BlendJoy "
+             "Time add-on). Made by that add-on"))
+        items.append(
+            ("SMOOTH", "Smoothing",
+             "Takes one input and, when it changes, brings the output "
+             "smoothly to the new value over a time you choose"))
+        items.append(
+            ("FRAME", "Frame Number",
+             "The timeline's frame number, or a count that loops through a "
+             "range of your own, up or down, one step per frame"))
+        items.append(
             ("MULTI", "Multi-Source",
              "Read two inputs at the same time, each with its own settings, "
              "and combine them"))
@@ -261,6 +305,13 @@ def _input_annotations(multi):
     (Source A and Source B) of a Multi-Source mapping."""
     return {
         "prev_source": StringProperty(options={"HIDDEN"}, default="AXIS"),
+        "link": StringProperty(
+            name="Value From Node", default="",
+            update=lambda self, context: _redraw_ui(),
+            description="Set by connecting a node to this input in the "
+                        "controller view: the input then takes that "
+                        "node's output value, and its own device and "
+                        "index are not used"),
         "device": IntProperty(name="Device", min=0, default=1,
                             description="Device number, from 1 (see the "
                                         "device list). 0 is none: the "
@@ -512,6 +563,18 @@ class JOYDRIVER_ListItem(PropertyGroup):
         description="The output while this choice is selected")
 
 
+class JOYDRIVER_NodeIn(PropertyGroup):
+    """One input of a Logic Gate, Comparator or Math node: the mapping it
+    reads, or a number typed in when none is chosen."""
+    ref: StringProperty(
+        name="Input", update=lambda s, c: _redraw_ui(),
+        description="The Driver Mapping this input reads (its last output). "
+                    "Empty: use the typed number")
+    value: FloatProperty(
+        name="Value", update=lambda s, c: _redraw_ui(),
+        description="The number used while no mapping is chosen")
+
+
 class JOYDRIVER_SubInput(PropertyGroup):
     """One half of a Multi-Source mapping: a complete input of its own."""
     __annotations__ = _input_annotations(False)
@@ -519,7 +582,7 @@ class JOYDRIVER_SubInput(PropertyGroup):
 
 @_guarded("selection sync")
 def _vis_elem_update(self, context):
-    """Selecting an element in the controller view selects its mapping."""
+    """Selecting a node in the controller view selects its mapping."""
     from .visual import _sync_from_elem
     _vis_touch(self, context)
     _sync_from_elem(self)
@@ -527,7 +590,7 @@ def _vis_elem_update(self, context):
 
 @_guarded("selection sync")
 def _active_index_update(self, context):
-    """Selecting a mapping in the list selects its element in the view."""
+    """Selecting a mapping in the list selects its node in the view."""
     from .visual import _sync_from_mapping
     _sync_from_mapping(self)
     _vis_touch(self, context)
@@ -538,7 +601,7 @@ def _icon_update(self, context):
 
 
 def _vis_mapping_update(self, context):
-    """An element follows a different mapping: a virtual encoder starts out
+    """A node follows a different mapping: a virtual encoder starts out
     in Encoder drag mode."""
     _vis_touch(self, context)
     try:
@@ -673,6 +736,12 @@ def _mapping_annotations():
     d = {"tr_init": BoolProperty(options={"HIDDEN"}, default=False)}
     for t in _TR_TAGS:
         d["t_" + t.lower()] = PointerProperty(type=JOYDRIVER_TChan)
+        d["tr_lock_" + t.lower()] = BoolProperty(
+            name="Lock " + _TR_LABELS[t], default=False,
+            update=lambda self, context: _redraw_ui(),
+            description="Lock this variable: it is not updated, not sent "
+                        "to its drivers and cannot be dragged in the "
+                        "controller view, so only the others are used")
     d.update(_mapping_annotations_base())
     return d
 
@@ -710,6 +779,294 @@ def _ctl_update(self, context):
         self.ctl.deadzone = 0.05
         self.ctl.device = self.ctl.index = 1
     _redraw_ui()
+
+
+def _clock_annotations():
+    return {
+        "layout_only": BoolProperty(
+            name="Layout Node", default=False, options={"HIDDEN"},
+            description="Lives only in the layout (not in the mapping "
+                        "list unless Layout Nodes is shown)"),
+        "ext_provider": StringProperty(
+            options={"HIDDEN"},
+            description="The add-on that supplies this value"),
+        "ext_key": StringProperty(
+            options={"HIDDEN"},
+            description="Which of that add-on's values this is"),
+        "ext_symbol": StringProperty(options={"HIDDEN"}),
+        "frame_seconds": FloatProperty(
+            name="Seconds per Step", default=1.0, min=0.001, soft_max=60.0,
+            update=_redraw_cb,
+            description="How long each number is held before it counts on"),
+        "frame_mode": EnumProperty(
+            name="Mode", default="SYNC", update=_redraw_cb,
+            items=[("SYNC", "Follow Timeline",
+                    "The timeline's current frame"),
+                   ("LOOP", "Loop Through a Range",
+                    "Count through a range with the timeline (the scene's "
+                    "first frame is the first number), then start again"),
+                   ("TIME", "Loop by Time",
+                    "Count through a range with the clock, one step every "
+                    "so many seconds, whether or not the timeline plays")],
+            description="Follow the timeline or count through a range"),
+        "frame_start": IntProperty(
+            name="First", default=1, update=_redraw_cb,
+            description="The first number of the range"),
+        "frame_end": IntProperty(
+            name="Last", default=250, update=_redraw_cb,
+            description="The last number of the range"),
+        "frame_use_scene": BoolProperty(
+            name="Use Scene Range", default=False, update=_redraw_cb,
+            description="Count through the scene's start and end frames "
+                        "instead"),
+        "frame_dir": EnumProperty(
+            name="Direction", default="UP", update=_redraw_cb,
+            items=[("UP", "Up", "Count up, from the first number"),
+                   ("DOWN", "Down", "Count down, from the last number")],
+            description="Count up or down"),
+    }
+
+
+def _random_annotations():
+    return {
+        "rnd_value": IntProperty(
+            name="Value", default=0, update=_redraw_cb,
+            description="The last number rolled"),
+        "rnd_min": IntProperty(
+            name="Minimum", default=1, update=_redraw_cb,
+            description="The lowest number it can roll"),
+        "rnd_max": IntProperty(
+            name="Maximum", default=6, update=_redraw_cb,
+            description="The highest number it can roll"),
+        "rnd_repeat": BoolProperty(
+            name="Allow Repeats", default=True, update=_redraw_cb,
+            description="Off: a roll never gives the same number twice in "
+                        "a row (when the range has more than one number)"),
+        "rnd_click": BoolProperty(
+            name="Click to Roll", default=True, update=_redraw_cb,
+            description="Clicking its node in the controller view rolls"),
+        "rnd_ctrl": BoolProperty(
+            name="Roll with an Input", default=False, update=_ctl_update,
+            description="A press of a button, hat, button pair or encoder "
+                        "tick rolls"),
+        "rnd_map": StringProperty(
+            name="Virtual Trigger", default="", update=_redraw_cb,
+            description="A Driver Mapping (a virtual Button, clicked in the "
+                        "controller view) whose press rolls"),
+    }
+
+
+def _nd_count_update(self, context):
+    """Keep the list of inputs as long as Inputs says."""
+    from .nodes import MAX_INPUTS
+    n = max(1, min(MAX_INPUTS, int(self.nd_count)))
+    while len(self.nd_in) > n:
+        self.nd_in.remove(len(self.nd_in) - 1)
+    while len(self.nd_in) < n:
+        self.nd_in.add()
+    _redraw_ui()
+
+
+def _nd_source_update(self, context):
+    _nd_count_update(self, context)
+
+
+def _rewrite_node_refs(s, old, new):
+    """A mapping was renamed: the nodes and inputs that point at it follow
+    (its outputs too: "name#TAG")."""
+    from . import slots
+
+    def fix(r):
+        if r == old or r.startswith(old + "#"):
+            return new + r[len(old):]
+        return r
+    try:
+        for e in s.vis_elems:
+            if e.mapping == old:
+                if e.name == old:
+                    e.name = new
+                e.mapping = new
+            if getattr(e, "mapping_y", "") == old:
+                e.mapping_y = new
+            for v in e.val_in:
+                if v.ref and fix(v.ref) != v.ref:
+                    v.ref = fix(v.ref)
+        for mm in s.mappings:
+            for sl in slots.slot_list(mm):
+                r = sl.ref()
+                if r and fix(r) != r:
+                    setattr(sl.obj, sl.attr if sl.mode == "REF" else "link",
+                            fix(r))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _give_auto_name(self, context):
+    """Name the node after its operation (a number when taken)."""
+    from . import nodes
+    base = nodes.auto_name(self)
+    try:
+        s = _src_of(self.id_data).joydriver
+        me = self.as_pointer()
+        taken = {m.name for m in s.mappings if m.as_pointer() != me}
+    except Exception:  # noqa: BLE001
+        return
+    name, n = base, 1
+    while name in taken:
+        n += 1
+        name = "%s %d" % (base, n)
+    self.nd_auto = base
+    self.name = name
+
+
+def _nd_rename(self, context):
+    """A node's operation changed: a name it was given from the operation
+    follows it (one the user typed stays)."""
+    _redraw_cb(self, context)
+    old = self.nd_auto
+    if not old:
+        return
+    from . import nodes
+    new_base = nodes.auto_name(self)
+    if new_base == old:
+        return
+    cur = self.name
+    if not (cur == old or (cur.startswith(old + " ")
+                           and cur[len(old) + 1:].isdigit())):
+        self.nd_auto = ""               # renamed by hand: leave it alone
+        return
+    try:
+        s = _src_of(self.id_data).joydriver
+        me = self.as_pointer()
+        taken = {m.name for m in s.mappings if m.as_pointer() != me}
+    except Exception:  # noqa: BLE001
+        return
+    name, n = new_base, 1
+    while name in taken:
+        n += 1
+        name = "%s %d" % (new_base, n)
+    self.nd_auto = new_base
+    self.name = name
+
+
+def _node_annotations():
+    from .nodes import COMPARES, GATES, MATHS
+    return {
+        "nd_in": CollectionProperty(type=JOYDRIVER_NodeIn),
+        "nd_count": IntProperty(
+            name="Inputs", default=2, min=1, max=26,
+            update=_nd_count_update,
+            description="How many inputs it has, named A, B, C ..."),
+        "nd_op": EnumProperty(
+            name="Gate", default="AND", update=_nd_rename,
+            items=[(k, n, d) for k, n, d, _c in GATES]),
+        "nd_thresh": FloatProperty(
+            name="On Above", default=0.5, update=_redraw_cb,
+            description="An input counts as on when it is above this"),
+        "nd_cmp": EnumProperty(
+            name="Compare", default="GT", update=_nd_rename,
+            items=[(k, n, d) for k, n, d in COMPARES]),
+        "nd_tol": FloatProperty(
+            name="Tolerance", default=0.0, min=0.0, update=_redraw_cb,
+            description="How close A and B may be and still count as equal "
+                        "(for = and \u2260; the others use it as slack)"),
+        "nd_math": EnumProperty(
+            name="Operation", default="ADD", update=_nd_rename,
+            items=[(k, n, d) for k, n, d, _s in MATHS]),
+        "nd_expr_on": BoolProperty(
+            name="Expression", default=False, update=_nd_rename,
+            description="Use a typed expression instead of one operation"),
+        "nd_expr": StringProperty(
+            name="Expression", default="A + B", update=_redraw_cb,
+            description="Uses the input letters, numbers, + - * / // % **, "
+                        "comparisons, 'x if c else y', and sin cos tan "
+                        "asin acos atan atan2 sqrt abs min max floor ceil "
+                        "round exp log log10 pow clamp lerp sign radians "
+                        "degrees (pi, tau, e)"),
+        "nd_init": BoolProperty(options={"HIDDEN"}, default=False),
+        "nd_auto": StringProperty(options={"HIDDEN"}),
+        "sm_src": StringProperty(options={"HIDDEN"}, update=_redraw_cb),
+        "sm_value": FloatProperty(
+            name="Input", default=0.0, precision=4, update=_redraw_cb,
+            description="The value it moves to while no node feeds the "
+                        "input"),
+        "sm_time": FloatProperty(
+            name="Time", default=0.5, min=0.0, soft_max=10.0, precision=3,
+            unit="TIME_ABSOLUTE", update=_redraw_cb,
+            description="Seconds it takes to reach a new value (0: at "
+                        "once)"),
+        "sm_split": BoolProperty(
+            name="Separate Rise / Fall", default=False, update=_redraw_cb,
+            description="Use one time to move up and another to move down"),
+        "sm_rise": FloatProperty(
+            name="Rise Time", default=0.5, min=0.0, soft_max=10.0,
+            precision=3, unit="TIME_ABSOLUTE", update=_redraw_cb,
+            description="Seconds to move to a higher value"),
+        "sm_fall": FloatProperty(
+            name="Fall Time", default=0.5, min=0.0, soft_max=10.0,
+            precision=3, unit="TIME_ABSOLUTE", update=_redraw_cb,
+            description="Seconds to move to a lower value"),
+        "sm_ease": EnumProperty(
+            name="Curve", default="SMOOTH", update=_redraw_cb,
+            items=[("LINEAR", "Linear", "Constant speed"),
+                   ("SMOOTH", "Ease In-Out", "Slow at both ends"),
+                   ("OUT", "Ease Out", "Starts fast, ends slowly"),
+                   ("IN", "Ease In", "Starts slowly, ends fast"),
+                   ("SINE", "Sine", "Smooth sinusoidal ease in and out"),
+                   ("EXPO", "Exponential",
+                    "Very fast start, long gentle finish"),
+                   ("BACK", "Overshoot",
+                    "Overshoots the new value slightly, then settles")],
+            description="How the change speeds up and slows down"),
+        "sm_wrap": BoolProperty(
+            name="Wrap Around", default=False, update=_redraw_cb,
+            description="The input goes round in a circle (a clock hand: "
+                        "359 to 1 moves forward through 360, and the "
+                        "output wraps back to 0 at the top)"),
+        "sm_wrap_unit": EnumProperty(
+            name="Wraps At", default="AUTO", update=_redraw_cb,
+            items=[("AUTO", "Automatic",
+                    "360, or 2\u03c0 when the mapping feeding it has "
+                    "Degrees on (it sends radians)"),
+                   ("DEG", "360 (degrees)", ""),
+                   ("RAD", "2\u03c0 (radians)", ""),
+                   ("CUSTOM", "Custom", "Your own number, such as 60 "
+                                        "for seconds")],
+            description="The value where it comes back round to 0"),
+        "sm_period": FloatProperty(
+            name="Period", default=360.0, min=0.0001, update=_redraw_cb,
+            description="The value where it comes back round to 0 "
+                        "(60 for seconds)"),
+        "sm_threshold": FloatProperty(
+            name="Change Needed", default=0.0001, min=0.0, precision=5,
+            update=_redraw_cb,
+            description="How far the input must move before it counts as "
+                        "a change (smaller wobbles are ignored)"),
+        "num_src": StringProperty(
+            name="Value Input", default="", update=_redraw_cb,
+            description="A Driver Mapping whose output sets this number "
+                        "(the number follows it while one is chosen)"),
+        "num_min_src": StringProperty(
+            name="Minimum Input", default="", update=_redraw_cb,
+            description="A Driver Mapping whose output is the Minimum"),
+        "num_max_src": StringProperty(
+            name="Maximum Input", default="", update=_redraw_cb,
+            description="A Driver Mapping whose output is the Maximum"),
+        "lst_src": StringProperty(
+            name="Index Input", default="", update=_redraw_cb,
+            description="A Driver Mapping whose output (rounded) picks the "
+                        "choice, counting from 0"),
+        "rnd_src": StringProperty(
+            name="Roll Input", default="", update=_redraw_cb,
+            description="A Driver Mapping that rolls a new number every "
+                        "time its output changes from 0 to anything else"),
+        "rnd_min_src": StringProperty(
+            name="Minimum Input", default="", update=_redraw_cb,
+            description="A Driver Mapping whose output is the Minimum"),
+        "rnd_max_src": StringProperty(
+            name="Maximum Input", default="", update=_redraw_cb,
+            description="A Driver Mapping whose output is the Maximum"),
+    }
 
 
 def _number_annotations():
@@ -838,12 +1195,12 @@ def _color_annotations():
         "col_eye": BoolProperty(
             name="Eyedropper", default=False, update=_redraw_cb,
             description="The colour is read from the controller view, "
-                        "under the crosshair of this mapping's element, "
+                        "under the crosshair of this mapping's node, "
                         "instead of being picked or set by inputs"),
         "col_eye_hold": BoolProperty(
             name="Hold", default=False, update=_redraw_cb,
             description="Stop reading and keep the last colour. It also "
-                        "holds by itself while the element is off screen "
+                        "holds by itself while the node is off screen "
                         "or on a tab or in a bank that is not showing"),
     }
     for t in ("cc1", "cc2", "cc3", "cca"):
@@ -940,6 +1297,9 @@ def _mapping_annotations_base():
     return {
         **_anim_annotations(),
         **_number_annotations(),
+        **_random_annotations(),
+        **_clock_annotations(),
+        **_node_annotations(),
         **_color_annotations(),
         "bset": CollectionProperty(type=JOYDRIVER_SetButton),
         "set_count": IntProperty(
@@ -971,7 +1331,7 @@ def _mapping_annotations_base():
         "virtual": BoolProperty(
             name="Virtual", default=False, update=_virtual_update,
             description=("Not tied to a physical input: a click on its "
-                         "element in the controller view presses it. Locks "
+                         "node in the controller view presses it. Locks "
                          "Learn Input")),
         "icon_path": StringProperty(
             name="Icon", subtype="FILE_PATH", update=_icon_update,
@@ -1025,7 +1385,15 @@ def _mapping_annotations_base():
                  "A x B (a button as B switches A on and off)"),
                 ("MIN", "Lower", "The smaller of A and B"),
                 ("MAX", "Higher", "The larger of A and B"),
+                ("EXPR", "Expression",
+                 "Your own formula of A and B, such as A * 0.5 + B * 0.5 "
+                 "(the same functions as the Math node)"),
             ]),
+        "combine_expr": StringProperty(
+            name="Expression", default="A + B",
+            description="A formula of A and B (the two inputs). Written "
+                        "like the Math node's expression; the result is "
+                        "limited to -1..1 for an Advanced Input"),
         "learning2": BoolProperty(name="Learning Second Input", default=False),
         "value": FloatProperty(name="Value", default=0.0, precision=4,
                              description="Last saved output (live value is kept "
@@ -1114,7 +1482,7 @@ class JOYDRIVER_ConfigItem(PropertyGroup):
 
 @_guarded("linked selection sync")
 def _linked_active_update(self, context):
-    """Selecting a mapping of a linked configuration selects its element in
+    """Selecting a mapping of a linked configuration selects its node in
     the view (the choice itself is kept on the scene)."""
     from .common import _LinkedView, _coll_by_key
     from .visual import _sync_from_mapping
@@ -1242,7 +1610,7 @@ class JOYDRIVER_Action(PropertyGroup):
         name="Scrub With", update=_scrub_pick_update,
         description="The mapping that scrubs: an Encoder, or any input in "
                     "Speed mode, or an Absolute axis. Works for virtual "
-                    "mappings too, so an element of the controller view "
+                    "mappings too, so a node of the controller view "
                     "can scrub")
     scrub_frames: FloatProperty(
         name="Frames per Tick", default=1.0, soft_min=0.1, soft_max=10.0,
@@ -1655,7 +2023,7 @@ class JOYDRIVER_Bank(PropertyGroup):
         description="Mute the drivers of this bank")
     lock: BoolProperty(
         name="Lock", default=False,
-        description="Lock the elements of this bank in the controller view: "
+        description="Lock the nodes of this bank in the controller view: "
                     "they can be looked at and selected but not changed")
     label: StringProperty(
         name="Label", default="", update=_vis_touch,
@@ -1675,11 +2043,11 @@ _VIS_SHOW = [
                              "(an axis above 0, a hat right or up, the "
                              "positive button of a pair)"),
     ("NEGATIVE", "Negative", "Drawn while the input is pushed negative"),
-    ("POS_X", "Positive X", "Drawn while the X input (the element's first "
+    ("POS_X", "Positive X", "Drawn while the X input (the node's first "
                             "mapping) is pushed positive: right"),
     ("NEG_X", "Negative X", "Drawn while the X input is pushed negative: "
                             "left"),
-    ("POS_Y", "Positive Y", "Drawn while the Y input (the element's second "
+    ("POS_Y", "Positive Y", "Drawn while the Y input (the node's second "
                             "mapping, of Two Axes or Two Hats) is pushed "
                             "positive: up"),
     ("NEG_Y", "Negative Y", "Drawn while the Y input is pushed negative: "
@@ -1711,8 +2079,19 @@ class JOYDRIVER_VPoint(PropertyGroup):
     v: FloatProperty(default=0.0)
 
 
+class JOYDRIVER_VInput(PropertyGroup):
+    """One input of a Value text: a line that shows the output `ref` of the
+    node `eid`."""
+    eid: IntProperty(options={"HIDDEN"})
+    uid: IntProperty(options={"HIDDEN"})        # names its pass-through output
+    ref: StringProperty(name="Output", options={"HIDDEN"})
+    label: StringProperty(
+        name="Label", update=_vis_touch,
+        description="Shown before the value (empty: the output's name)")
+
+
 class JOYDRIVER_VSeg(PropertyGroup):
-    """The look of one segment of a split element. Width and height are 0
+    """The look of one segment of a split node. Width and height are 0
     while the segment keeps the size of the piece it was cut from."""
     shape: EnumProperty(
         name="Shape", default="ORIGINAL", update=_vis_touch,
@@ -1767,7 +2146,7 @@ def _wire_count_update(self, context):
 
 
 class JOYDRIVER_VLayer(PropertyGroup):
-    """One picture of a view element. Layers are drawn in list order."""
+    """One picture of a view node. Layers are drawn in list order."""
     image: StringProperty(
         name="Image", subtype="FILE_PATH", update=_vis_image_update,
         description="PNG (transparency is kept), JPG or SVG file")
@@ -1798,12 +2177,12 @@ class JOYDRIVER_VLayer(PropertyGroup):
                     "the picture fades in as a stick or trigger moves")
     fit: BoolProperty(
         name="Keep Aspect", default=True, update=_vis_touch,
-        description="Fit the picture inside the element without stretching "
+        description="Fit the picture inside the node without stretching "
                     "it")
 
 
 class JOYDRIVER_VCell(PropertyGroup):
-    """The picture of one button of a Button Set element."""
+    """The picture of one button of a Button Set node."""
     image: StringProperty(
         name="Image", subtype="FILE_PATH", update=_vis_image_update,
         description="PNG (transparency is kept), JPG or SVG file. Without "
@@ -1819,7 +2198,7 @@ class JOYDRIVER_VElem(PropertyGroup):
         items=[("INPUT", "Input", "Follows a mapping and shows its state"),
                ("TEXT", "Text", "A label or a block of text"),
                ("VALUE", "Value", "Text that shows the output value of an "
-                                  "input element it is connected to"),
+                                  "input node it is connected to"),
                ("IMAGE", "Image", "A picture that does not react to input"),
                ("LINE", "Line", "A line, arrow or curve"),
                ("BOX", "Box", "A rectangle or ellipse")])
@@ -1877,12 +2256,12 @@ class JOYDRIVER_VElem(PropertyGroup):
     hat_layout: EnumProperty(
         name="Hat Layout", update=_vis_touch, default="ONE",
         items=[("ONE", "One Hat",
-                "The element is split in two halves for one hat or button "
+                "The node is split in two halves for one hat or button "
                 "pair"),
                ("TWO", "Two Hats",
-                "An X splits the element in four: left and right for one "
+                "An X splits the node in four: left and right for one "
                 "hat or button pair, top and bottom for another")],
-        description="How a hat or button pair element is divided")
+        description="How a hat or button pair node is divided")
     mapping_y: StringProperty(
         name="Mapping (Y)", update=_vis_touch,
         description="Two-axis: the virtual axis mapping that follows the "
@@ -1900,7 +2279,7 @@ class JOYDRIVER_VElem(PropertyGroup):
                ("ENCODER", "Encoder",
                 "The icon stays put and turns without end; the axis "
                 "follows how fast it is turned")],
-        description="How dragging the element moves its virtual axis")
+        description="How dragging the node moves its virtual axis")
     drag_vertical: BoolProperty(
         name="Vertical", default=False, update=_vis_touch,
         description="Single axis: drag up and down instead of left and "
@@ -1923,7 +2302,7 @@ class JOYDRIVER_VElem(PropertyGroup):
                     "in degrees")
     middle_return: BoolProperty(
         name="Middle-Click Return", default=False, update=_vis_touch,
-        description="Middle-click this element to send its input back to "
+        description="Middle-click this node to send its input back to "
                     "its origin (a dragged icon returns to the middle; a "
                     "Speed or Increment value returns to its origin)")
     enc_limit: BoolProperty(
@@ -2015,7 +2394,7 @@ class JOYDRIVER_VElem(PropertyGroup):
                     "split hat, button pair or axis")
     show_value: BoolProperty(
         name="Show Value", default=False, update=_vis_touch,
-        description="Write the mapping's output value on the element")
+        description="Write the mapping's output value on the node")
     value_digits: IntProperty(
         name="Decimals", default=2, min=0, max=6, update=_vis_touch,
         description="Decimal places of the value shown")
@@ -2044,31 +2423,55 @@ class JOYDRIVER_VElem(PropertyGroup):
         description="Thickness of the connecting line (view units)")
     eid: IntProperty(options={"HIDDEN"})          # 0 until something connects
     source_eid: IntProperty(options={"HIDDEN"})   # the element a Value reads
+    val_in: CollectionProperty(type=JOYDRIVER_VInput)
+    val_active: IntProperty(options={"HIDDEN"})
+    sock_show: BoolProperty(
+        name="Show Sockets", default=False, update=_vis_touch,
+        description="Always show this node's sockets (otherwise only the "
+                    "connected ones show, and all while you hover over it "
+                    "or drag a wire)")
+    sock_labels: BoolProperty(
+        name="Show Socket Labels", default=False, update=_vis_touch,
+        description="Always show the labels of this node's sockets "
+                    "(otherwise only while it is selected or a wire is "
+                    "being dragged)")
+    sock_values: BoolProperty(
+        name="Show Socket Values", default=False, update=_vis_touch,
+        description="Write the value beside each socket (what comes in, "
+                    "what goes out)")
+    show_expr: BoolProperty(
+        name="Show Expression", default=False, update=_vis_touch,
+        description="A Math node set to an expression writes it on the "
+                    "node")
+    anc_a: IntProperty(options={"HIDDEN"})        # a line's start sticks to
+    anc_a_pt: IntProperty(options={"HIDDEN"})     # this node (eid) and point
+    anc_b: IntProperty(options={"HIDDEN"})
+    anc_b_pt: IntProperty(options={"HIDDEN"})
     parent_eid: IntProperty(options={"HIDDEN"})   # the element this one follows
     visible: BoolProperty(
         name="Visible", default=True, update=_vis_touch,
-        description="Show the element in the controller view (it stays in "
+        description="Show the node in the controller view (it stays in "
                     "the list)")
     rot: FloatProperty(
         name="Rotation", default=0.0, min=-360.0, max=360.0, update=_vis_touch,
-        description="Turn the element around its centre, in degrees "
+        description="Turn the node around its centre, in degrees "
                     "(counter-clockwise)")
     shear: FloatProperty(
         name="Shear", default=0.0, min=-80.0, max=80.0, update=_vis_touch,
-        description="Slant the element sideways, in degrees")
+        description="Slant the node sideways, in degrees")
     flip_x: BoolProperty(name="Flip Horizontal", default=False,
                          update=_vis_touch,
-                         description="Mirror the element left to right")
+                         description="Mirror the node left to right")
     flip_y: BoolProperty(name="Flip Vertical", default=False,
                          update=_vis_touch,
-                         description="Mirror the element top to bottom")
+                         description="Mirror the node top to bottom")
     bank_pick: EnumProperty(
         name="Bank", items=_bank_items, get=_bank_get, set=_bank_set,
-        description="The element is only shown while this bank is active. "
+        description="The node is only shown while this bank is active. "
                     "All = always shown")
     mapping: StringProperty(
         name="Input", update=_vis_mapping_update,
-        description="The mapping this element follows")
+        description="The mapping this node follows")
     x: FloatProperty(name="X", default=0.0, update=_vis_touch)
     y: FloatProperty(name="Y", default=0.0, update=_vis_touch)
     w: FloatProperty(name="Width", default=80.0, min=4.0, update=_vis_touch)
@@ -2124,7 +2527,7 @@ class JOYDRIVER_VElem(PropertyGroup):
                              update=_vis_touch)
     fit_text: BoolProperty(
         name="Fit Text", default=True, update=_vis_touch,
-        description="Size the text to the box (or the input element), with "
+        description="Size the text to the box (or the input node), with "
                     "a margin, instead of using the Size setting")
     col_view: EnumProperty(
         name="Look", default="SIMPLE", update=_vis_touch,
@@ -2136,7 +2539,7 @@ class JOYDRIVER_VElem(PropertyGroup):
                 2),
                ("ADVANCED", "Advanced", "Wheel, value strip, bars with "
                 "RGB / HSV / HSL tabs, and a hex field", "", 3)],
-        description="How a Color Picker element looks and is used")
+        description="How a Color Picker node looks and is used")
     col_tab: EnumProperty(
         name="Bars", default="RGB", update=_vis_touch,
         items=[("RGB", "RGB", "", "", 0), ("HSV", "HSV", "", "", 1),
@@ -2163,7 +2566,7 @@ class JOYDRIVER_VElem(PropertyGroup):
                          description="How far below home it can go")
     eye_lock_pic: BoolProperty(
         name="Lock to Picture", default=False, update=_vis_touch,
-        description="Keep the crosshair inside one picture element and read "
+        description="Keep the crosshair inside one picture node and read "
                     "colours from that picture only")
     eye_pic_eid: IntProperty(options={"HIDDEN"})
     eye_hide_box: BoolProperty(
@@ -2197,7 +2600,7 @@ class JOYDRIVER_VTab(PropertyGroup):
     device: IntProperty(
         name="Device", min=0, default=0, update=_vis_touch,
         description="Controller this tab is for (0 = any). Used when adding "
-                    "elements for every mapping")
+                    "nodes for every mapping")
     bank_pick: EnumProperty(
         name="Bank", items=_bank_items, get=_bank_get, set=_bank_set,
         description="All = the tab is not tied to a bank. Otherwise it takes "
@@ -2302,21 +2705,21 @@ class JOYDRIVER_Settings(PropertyGroup):
         description="The bank in use. 0 is All: every mapping is active, "
                     "whatever bank it belongs to")
     vis_flt_images: BoolProperty(name="Images", default=True,
-                                 description="Show images in the Elements list")
+                                 description="Show images in the Nodes list")
     vis_flt_text: BoolProperty(name="Text", default=True,
-                               description="Show labels and text blocks in the Elements list")
+                               description="Show labels and text blocks in the Nodes list")
     vis_flt_drawings: BoolProperty(name="Drawings", default=True,
-                                   description="Show lines, arrows and boxes in the Elements list")
+                                   description="Show lines, arrows and boxes in the Nodes list")
     vis_flt_virtual: BoolProperty(
         name="Virtual Only", default=False,
-        description="Show only the elements of virtual mappings in the "
-                    "Elements list")
+        description="Show only the nodes of virtual mappings in the "
+                    "Nodes list")
     vis_flt_banks: BoolProperty(name="Other Banks", default=True,
-                                description="Show elements of banks other than the active one in the Elements list")
+                                description="Show nodes of banks other than the active one in the Nodes list")
     vis_next_eid: IntProperty(default=1, options={"HIDDEN"})
     bank_all_lock: BoolProperty(
         name="Lock All", default=False,
-        description="Lock the elements of bank All in the controller view")
+        description="Lock the nodes of bank All in the controller view")
     curve_mig: BoolProperty(default=False, options={"HIDDEN"})
     configured: BoolProperty(
         name="Own Configuration", default=False,
@@ -2383,7 +2786,7 @@ class JOYDRIVER_Settings(PropertyGroup):
                     "active")
     vis_snap: FloatProperty(
         name="Snap", min=0.0, max=100.0, default=5.0,
-        description="Moving and resizing elements snaps to this step "
+        description="Moving and resizing nodes snaps to this step "
                     "(0 = free)")
     vis_grid: BoolProperty(name="Grid", default=True, update=_vis_touch)
     vis_pic_fix: BoolProperty(
@@ -2392,6 +2795,12 @@ class JOYDRIVER_Settings(PropertyGroup):
         description="Pictures drawn in the view can come out darker than "
                     "the file. This loads them without the color "
                     "conversion. Turn it off if they look too bright")
+    vis_sock_show: BoolProperty(
+        name="Show All Sockets", default=False, update=_vis_touch,
+        description="Show every node's sockets, connected or not")
+    vis_sock_labels: BoolProperty(
+        name="Show All Socket Labels", default=False, update=_vis_touch,
+        description="Show the labels of every node's sockets")
     vis_show_banks: BoolProperty(
         name="Bank Strip", default=True, update=_vis_touch,
         description="Show the bank names and colors along the bottom of "
@@ -2435,6 +2844,25 @@ class JOYDRIVER_Settings(PropertyGroup):
     active_action: IntProperty(default=0, min=0)
     viewmaps: CollectionProperty(type=JOYDRIVER_ViewMap)
     active_viewmap: IntProperty(default=0, min=0)
+    map_flt_controller: BoolProperty(
+        name="Controllers", default=True,
+        description="Show the controller inputs (axes, buttons, hats, "
+                    "encoders, button sets) in the list")
+    map_flt_values: BoolProperty(
+        name="Values", default=True,
+        description="Show the value mappings (numbers, lists, colors, "
+                    "random, waves, animations, transforms, multi-source, "
+                    "frame numbers)")
+    map_flt_logic: BoolProperty(
+        name="Logic and Math", default=True,
+        description="Show the logic gates, comparators and math mappings")
+    map_flt_ext: BoolProperty(
+        name="Add-ons", default=False,
+        description="Show the values other add-ons supply (they have "
+                    "their own panels)")
+    map_flt_nodes: BoolProperty(
+        name="Layout Nodes", default=False,
+        description="Show the nodes that only exist in the layout")
     driver_maps_on: BoolProperty(
         name="Driver Mappings On", default=True,
         description="Off: the driver mappings stop reading their inputs "
@@ -2474,3 +2902,4 @@ class JOYDRIVER_Settings(PropertyGroup):
         description=("When a controller with an auto-load profile connects "
                      "(or polling is enabled), apply that profile to this "
                      "scene. Overwrites same-named mappings"))
+

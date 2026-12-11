@@ -163,6 +163,9 @@ _rt = {
     "pickup": {},        # (scene, mapping) -> last diff while waiting
     "wave": {},          # (scene, mapping) -> wave generator state
     "anim": {},          # (scene, mapping) -> animation playback state
+    "node_err": {},      # (scope, mapping) -> why a Math expression failed
+    "pass": {},          # (scope, "~eid.uid") -> the output a Value text line shows
+    "rnd_hit": set(),    # (scope, mapping) a Random Integer was clicked
     "eye": {},           # (scope, mapping) -> (r, g, b) an Eyedropper last read
     "ctrl": {},          # (key, tag) -> Number / List controller state
     "ramp": {},          # (scene, mapping) -> timed transition state
@@ -560,7 +563,11 @@ def _rewrite_driver_paths(scene, old, new):
 _DEFAULT_RANGE = {"AXIS": (-1.0, 1.0), "HAT_X": (-1.0, 1.0),
                   "HAT_Y": (-1.0, 1.0), "WAVE": (-1.0, 1.0),
                   "ANIM": (0.0, 1.0), "BUTTON": (0.0, 1.0), "BUTTON_SET": (0.0, 1.0),
-                  "NUMBER": (0.0, 1.0), "LIST": (0.0, 1.0), "COLOR": (0.0, 1.0)}
+                  "NUMBER": (0.0, 1.0), "LIST": (0.0, 1.0), "COLOR": (0.0, 1.0),
+                  "RANDOM": (0.0, 1.0), "LOGIC": (0.0, 1.0),
+                  "COMPARE": (0.0, 1.0), "MATH": (0.0, 1.0),
+                  "EXTERNAL": (0.0, 1.0), "FRAME": (0.0, 1.0),
+                  "SMOOTH": (0.0, 1.0)}
 
 
 def _mute_for(s, m):
@@ -811,7 +818,7 @@ def _clear_learning(s):
         m.set_learn = 0
         m.sub_a.learning = False
         m.sub_b.learning = False
-        if m.source in ("NUMBER", "LIST"):
+        if m.source in ("NUMBER", "LIST", "RANDOM"):
             m.ctl.learning = False
             m.ctl.learning2 = False
         if m.source == "COLOR":
@@ -832,7 +839,8 @@ def _eff_source(m):
     if m.source in ("BUTTON_PAIR", "ENCODER"):
         return "HAT_X"                  # -1 / 0 / +1, so it works like a hat
     if (m.source in ("WAVE", "ANIM", "MULTI", "TRANSFORM", "NUMBER", "LIST",
-                     "COLOR")
+                     "COLOR", "RANDOM", "LOGIC", "COMPARE", "MATH", "EXTERNAL",
+                     "FRAME", "SMOOTH")
             or not getattr(m, "adv_input", False)):
         return m.source
     kinds = (m.source, m.src2)
@@ -846,7 +854,8 @@ def _eff_source(m):
 def _mapping_devices(m):
     """The controllers a mapping reads from. A Multi-Source is a device of
     its own (see _filter_key) and an always-running wave has none."""
-    if m.source == "MULTI":
+    if m.source in ("MULTI", "LOGIC", "COMPARE", "MATH", "EXTERNAL", "FRAME",
+                    "SMOOTH"):
         return set()
     if m.source == "TRANSFORM":
         devs = set()
@@ -862,8 +871,9 @@ def _mapping_devices(m):
         return set() if m.wave_gate == "ALWAYS" else {m.device}
     if m.source == "ANIM":
         return set() if m.anim_gate == "ALWAYS" else {m.device}
-    if m.source in ("NUMBER", "LIST"):
-        ctrl = m.num_ctrl if m.source == "NUMBER" else m.lst_ctrl
+    if m.source in ("NUMBER", "LIST", "RANDOM"):
+        ctrl = (m.num_ctrl if m.source == "NUMBER" else
+                m.lst_ctrl if m.source == "LIST" else m.rnd_ctrl)
         if not ctrl:
             return set()
         sub = m.ctl
@@ -975,7 +985,7 @@ def _bounds(m, k=1.0):
 def _out_scale(m):
     """Multiplier from the Output Min/Max units to the value drivers get.
     Blender rotations are radians, so degrees are converted on output."""
-    return math.pi / 180.0 if m.out_degrees else 1.0
+    return math.pi / 180.0 if getattr(m, "out_degrees", False) else 1.0
 
 
 def _default_range(source, degrees):
@@ -1140,7 +1150,7 @@ def _shown_bank(s):
 
 
 def _bank_locked(s, n):
-    """True when the elements of bank `n` (0 is All) are locked against
+    """True when the nodes of bank `n` (0 is All) are locked against
     editing in the controller view."""
     if isinstance(s, _LinkedView):
         return True                     # linked data cannot be edited

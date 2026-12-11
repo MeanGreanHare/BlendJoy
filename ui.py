@@ -6,7 +6,7 @@ import sys
 import time
 
 import bpy
-from bpy.types import Panel, UIList
+from bpy.types import Menu, Panel, UIList
 
 from . import linuxinput, midiinput
 from .bankmask import is_on
@@ -30,7 +30,8 @@ from .profiles import _profile_is_auto
 # --------------------------------------------------------------------------
 
 _COMBINE_SHORT = {"AVERAGE": "avg", "ADD": "+", "SUBTRACT": "-",
-                  "MULTIPLY": "x", "MIN": "min", "MAX": "max"}
+                  "MULTIPLY": "x", "MIN": "min", "MAX": "max",
+                  "EXPR": "f(A,B)"}
 _SRC_SHORT = {"AXIS": "Axis", "BUTTON": "Btn", "HAT_X": "HatX",
               "HAT_Y": "HatY", "WAVE": "Wave", "ANIM": "Anim", "BUTTON_PAIR": "Pair",
               "ENCODER": "Enc", "BUTTON_SET": "Set"}
@@ -342,20 +343,38 @@ class JOYDRIVER_UL_configs(UIList):
                      else "MUTE_IPO_ON")
 
 
+_CATEGORY = {}
+for _src_id in ("AXIS", "BUTTON", "HAT_X", "HAT_Y", "BUTTON_PAIR", "ENCODER",
+                "BUTTON_SET"):
+    _CATEGORY[_src_id] = "map_flt_controller"
+for _src_id in ("LOGIC", "COMPARE", "MATH"):
+    _CATEGORY[_src_id] = "map_flt_logic"
+_CATEGORY["EXTERNAL"] = "map_flt_ext"
+
+
+def _shown_by_category(s, m):
+    """Does the list's category buttons show mapping `m`?"""
+    if getattr(m, "layout_only", False):
+        return bool(getattr(s, "map_flt_nodes", False))
+    return bool(getattr(s, _CATEGORY.get(m.source, "map_flt_values"), True))
+
+
 class JOYDRIVER_UL_mappings(UIList):
     @_guarded("the mapping list", ([], []))
     def filter_items(self, context, data, propname):
-        """Hide mappings that don't match the device filter, and apply the
-        list's own name filter on top."""
+        """Hide mappings that don't match the device filter or the
+        category buttons, and apply the list's own name filter on top."""
         from bpy.types import UI_UL_list
         items = getattr(data, propname)
         try:
             f = data.device_filter
         except Exception:  # noqa: BLE001
             f = "ALL"           # a stale dynamic-enum value reads as an error
-        if f in ("", "ALL") and not self.filter_name:
+        cats = _advanced()      # the category buttons are an advanced option
+        if f in ("", "ALL") and not self.filter_name and not cats:
             return [], []           # no filtering: skip the per-row work
-        flags = [self.bitflag_filter_item if _matches_filter(m, f) else 0
+        flags = [self.bitflag_filter_item if _matches_filter(m, f)
+                 and (not cats or _shown_by_category(data, m)) else 0
                  for m in items]
         if self.filter_name:
             named = UI_UL_list.filter_items_by_name(
@@ -409,6 +428,20 @@ class JOYDRIVER_UL_mappings(UIList):
                     _short_input(item.sub_b)))
             elif item.source == "COLOR":
                 row.label(text="%sColor %s" % (tag, item.col_model))
+            elif item.source in ("LOGIC", "COMPARE", "MATH"):
+                row.label(text="%s%s" % (tag, _node_text(item)))
+            elif item.source == "FRAME":
+                from . import frames
+                row.label(text="%s%s" % (tag, frames.text(item)))
+            elif item.source == "EXTERNAL":
+                row.label(text="%s%s: %s" % (tag, item.ext_provider or "?",
+                                             item.ext_key))
+            elif item.source == "SMOOTH":
+                row.label(text="%sSmooth over %gs" % (tag, item.sm_time))
+            elif item.source == "RANDOM":
+                row.label(text="%sRandom %d (%d..%d)" % (
+                    tag, item.rnd_value, min(item.rnd_min, item.rnd_max),
+                    max(item.rnd_min, item.rnd_max)))
             elif item.source == "NUMBER":
                 row.label(text="%sNumber %s" % (tag, _widgets_num(item)))
             elif item.source == "LIST":
@@ -494,6 +527,140 @@ def _draw_ctl(col, s, m, flag):
     c.prop(ch, "invert")
 
 
+def _expr_error(text):
+    from . import nodes
+    try:
+        nodes.compile_expr(text, ["A", "B"])
+    except nodes.ExprError as exc:
+        return str(exc)
+    return ""
+
+
+def _node_text(m):
+    from . import nodes
+    if m.source == "LOGIC":
+        return "Gate %s" % m.nd_op
+    if m.source == "COMPARE":
+        return "Compare A %s B" % nodes.SYMBOL[m.nd_cmp]
+    return "Math: %s" % (m.nd_expr if m.nd_expr_on else m.nd_math.title())
+
+
+def _draw_external(box, m):
+    """A value another add-on supplies: who, which, and the live number."""
+    col = box.column()
+    col.label(text="From: %s" % (m.ext_provider or "(no add-on)"),
+              icon="PLUGIN")
+    col.label(text="Value: %s" % (m.ext_key or "(none)"))
+    from . import api
+    if not api.has_provider(m.ext_provider):
+        col.label(text="That add-on is not running", icon="ERROR")
+
+
+def _draw_clock(box, s, m):
+    """The settings of a Frame Number mapping."""
+    col = box.column()
+    if True:
+        col.prop(m, "frame_mode")
+        if m.frame_mode in ("LOOP", "TIME"):
+            if m.frame_mode == "TIME":
+                col.prop(m, "frame_seconds")
+            col.prop(m, "frame_use_scene")
+            sub = col.column(align=True)
+            sub.active = not m.frame_use_scene
+            sub.prop(m, "frame_start")
+            sub.prop(m, "frame_end")
+            col.prop(m, "frame_dir", expand=True)
+
+
+def _draw_node_source(box, s, m, key):
+    """A Logic Gate, Comparator or Math node: its operation and its inputs.
+    Each input reads another mapping's output, or a typed number."""
+    from . import nodes
+    col = box.column()
+    if m.source == "LOGIC":
+        col.prop(m, "nd_op")
+        col.prop(m, "nd_thresh")
+    elif m.source == "COMPARE":
+        col.prop(m, "nd_cmp")
+        col.prop(m, "nd_tol")
+    else:
+        col.prop(m, "nd_expr_on")
+        if m.nd_expr_on:
+            col.prop(m, "nd_expr", text="")
+            err = nodes.check(m)
+            if err:
+                col.label(text=err, icon="ERROR")
+        else:
+            col.prop(m, "nd_math")
+    fixed = m.source == "COMPARE" or (m.source == "LOGIC"
+                                      and m.nd_op == "NOT")
+    n = 2 if m.source == "COMPARE" else 1 if fixed else None
+    if n is None:
+        col.prop(m, "nd_count")
+    col.separator()
+    shown = n or len(m.nd_in)
+    for i, it in enumerate(list(m.nd_in)[:shown]):
+        row = col.row(align=True)
+        row.label(text=nodes.letter(i))
+        row.prop_search(it, "ref", s, "mappings", text="")
+        sub = row.row(align=True)
+        sub.active = not it.ref
+        sub.prop(it, "value", text="")
+    col.separator()
+    outv = _rt["out"].get(key)
+    col.label(text="Output: %s" % ("--" if outv is None
+                                   else "%+.4f" % outv))
+    col.prop(s, "auto_name")
+
+
+def _draw_smooth(box, s, m, key):
+    """A Smoothing node: what it follows, how long it takes, the curve."""
+    col = box.column()
+    row = col.row(align=True)
+    row.prop_search(m, "sm_src", s, "mappings", text="Input")
+    sub = row.row(align=True)
+    sub.active = not m.sm_src
+    sub.prop(m, "sm_value", text="")
+    col.prop(m, "sm_split")
+    if m.sm_split:
+        r2 = col.row(align=True)
+        r2.prop(m, "sm_rise")
+        r2.prop(m, "sm_fall")
+    else:
+        col.prop(m, "sm_time")
+    col.prop(m, "sm_ease")
+    col.prop(m, "sm_wrap")
+    if m.sm_wrap:
+        col.prop(m, "sm_wrap_unit")
+        if m.sm_wrap_unit == "CUSTOM":
+            col.prop(m, "sm_period")
+    col.prop(m, "sm_threshold")
+    outv = _rt["out"].get(key)
+    col.label(text="Output: %s" % ("--" if outv is None
+                                   else "%+.4f" % outv))
+
+
+def _draw_random(box, s, m):
+    col = box.column()
+    col.prop(m, "rnd_value")
+    row = col.row(align=True)
+    row.prop(m, "rnd_min")
+    row.prop(m, "rnd_max")
+    col.prop(m, "rnd_repeat")
+    if _advanced():
+        col.separator()
+        col.label(text="Inputs from other nodes:")
+        col.prop_search(m, "rnd_src", s, "mappings", text="Roll", icon="DRIVER")
+        col.prop_search(m, "rnd_min_src", s, "mappings", text="Min", icon="DRIVER")
+        col.prop_search(m, "rnd_max_src", s, "mappings", text="Max", icon="DRIVER")
+    col.separator()
+    col.label(text="Rolls when:")
+    col.prop(m, "rnd_click")
+    col.prop_search(m, "rnd_map", s, "mappings", icon="MOUSE_LMB")
+    _draw_ctl(col, s, m, "rnd_ctrl")
+    col.prop(s, "auto_name")
+
+
 def _draw_number(box, s, m):
     col = box.column()
     col.prop(m, "num_value")
@@ -513,6 +680,10 @@ def _draw_number(box, s, m):
                 icon="UNLOCKED" if getattr(m, flag) else "LOCKED")
     col.prop(m, "num_step")
     col.prop(m, "num_drag")
+    col.prop_search(m, "num_src", s, "mappings", icon="DRIVER")
+    if _advanced():
+        col.prop_search(m, "num_min_src", s, "mappings", text="Min Input", icon="DRIVER")
+        col.prop_search(m, "num_max_src", s, "mappings", text="Max Input", icon="DRIVER")
     _draw_ctl(col, s, m, "num_ctrl")
     if m.num_ctrl and m.ctl.source == "AXIS":
         col.prop(m, "num_speed")
@@ -538,7 +709,7 @@ def _draw_color(box, s, m):
     if m.col_eye:
         col.prop(m, "col_eye_hold")
         col.label(text="Reads the colour under the crosshair of its "
-                  "element", icon="INFO")
+                  "node", icon="INFO")
     col.prop(m, "col_step")
     if not m.col_eye:
         col.prop(m, "col_ctrl")
@@ -602,6 +773,9 @@ def _draw_list(box, s, m):
             m.lst_items[min(m.lst_index, len(m.lst_items) - 1)].alias
             or "(no name)"))
     col.prop(m, "lst_wrap")
+    if _advanced():
+        col.prop_search(m, "lst_src", s, "mappings", text="Index Input",
+                        icon="DRIVER")
     _draw_ctl(col, s, m, "lst_ctrl")
     col.prop(s, "auto_name")
 
@@ -611,7 +785,7 @@ def _draw_tr7(box, src, s, m, key):
     col = box.column()
     _bank_pick(col, m)
     col.prop(s, "auto_name")
-    col.label(text="Select its element in the controller view and drag the "
+    col.label(text="Select its node in the controller view and drag the "
                    "cyan handles", icon="INFO")
     for tag in _TR_TAGS:
         ch = _tr_chan(m, tag)
@@ -623,8 +797,12 @@ def _draw_tr7(box, src, s, m, key):
             k = _out_scale(ch) or 1.0
             row.label(text="%+.3f" % (v / k))
         row.prop(ch, "virtual", text="Virtual")
+        lk = getattr(m, "tr_lock_" + tag.lower())
+        row.prop(m, "tr_lock_" + tag.lower(), text="", toggle=True,
+                 icon="LOCKED" if lk else "UNLOCKED")
         c = b.column()
         c.use_property_split = True
+        c.active = not lk
         if not ch.virtual:
             c.prop(ch, "source")
             if ch.source in ("BUTTON_PAIR", "ENCODER"):
@@ -650,6 +828,11 @@ def _draw_input(col, s, m, top, side=""):
     button. `m` is a mapping, or one half of a Multi-Source mapping; Bank
     and Advanced Input exist only on a mapping (`top`)."""
     eff = _eff_source(m)
+    if not top and getattr(m, "link", ""):
+        row = col.row(align=True)
+        row.label(text="Value from node: %s" % m.link, icon="LINKED")
+        row.prop(m, "link", text="", icon="X", emboss=False)
+        col.label(text="Its own input below is not used while connected")
     if m.source == "WAVE":
         # Device and Index only matter when a button starts the wave, so
         # they are greyed otherwise.
@@ -770,6 +953,8 @@ def _draw_input(col, s, m, top, side=""):
             if m.adv_input and m.source not in ("BUTTON_PAIR", "ENCODER"):
                 adv = col.box().column(align=True)
                 adv.prop(m, "combine")
+                if m.combine == "EXPR":
+                    adv.prop(m, "combine_expr", text="")
                 adv.prop(m, "src2", text="With")
                 row = adv.row(align=True)
                 row.use_property_split = False
@@ -1114,7 +1299,7 @@ class JOYDRIVER_PT_main(Panel):
             elif _src(sc).linked:
                 box.label(text="Linked: read-only. Its bank and mute are "
                                "kept in this file.", icon="LIBRARY_DATA_DIRECT")
-                box.label(text="%d driver mapping(s), %d bank(s), %d view element(s)"
+                box.label(text="%d driver mapping(s), %d bank(s), %d view node(s)"
                           % (len(s.mappings), s.bank_count,
                              len(s.vis_elems)))
                 err = _rt["linked_err"].get(_src(sc).name)
@@ -1228,6 +1413,14 @@ class JOYDRIVER_PT_drivers(Panel):
         layout.active = s.driver_maps_on
         if s.mappings:
             layout.prop(s, "device_filter")
+        if _advanced():
+            row = layout.row(align=True)
+            for prop, ic in (("map_flt_controller", "MOUSE_LMB"),
+                             ("map_flt_values", "DRIVER"),
+                             ("map_flt_logic", "NODETREE"),
+                             ("map_flt_ext", "PLUGIN"),
+                             ("map_flt_nodes", "NODE")):
+                row.prop(s, prop, text="", icon=ic, toggle=True)
         adata = s                       # where the selected row is kept
         if src.linked:
             adata = _linked_state(sc, src.coll) or s
@@ -1236,7 +1429,10 @@ class JOYDRIVER_PT_drivers(Panel):
                           adata, "active_index", rows=4)
         col = row.column(align=True)
         col.enabled = not _src(sc).linked       # linked: no add/remove/move
-        col.operator("joydriver.mapping_add", icon="ADD", text="")
+        if _advanced():
+            col.menu("JOYDRIVER_MT_mapping_add", icon="ADD", text="")
+        else:
+            col.operator("joydriver.mapping_add", icon="ADD", text="")
         col.operator("joydriver.mapping_remove", icon="REMOVE", text="")
         col.operator("joydriver.mapping_duplicate", icon="DUPLICATE", text="")
         col.separator()
@@ -1260,13 +1456,37 @@ class JOYDRIVER_PT_drivers(Panel):
             _draw_tr7(box, src, s, m, key)
         elif m.source == "COLOR":
             _draw_color(box, s, m)
+            box.prop(m, "out_degrees")
         elif m.source == "NUMBER":
             _draw_number(box, s, m)
+            box.prop(m, "out_degrees")
+        elif m.source == "RANDOM":
+            _draw_random(box, s, m)
+            box.prop(m, "out_degrees")
+        elif m.source in ("LOGIC", "COMPARE", "MATH"):
+            _draw_node_source(box, s, m, key)
+            box.prop(m, "out_degrees")
+        elif m.source == "FRAME":
+            _draw_clock(box, s, m)
+            box.prop(m, "out_degrees")
+        elif m.source == "EXTERNAL":
+            _draw_external(box, m)
+            box.prop(m, "out_degrees")
+        elif m.source == "SMOOTH":
+            _draw_smooth(box, s, m, key)
+            box.prop(m, "out_degrees")
         elif m.source == "LIST":
             _draw_list(box, s, m)
+            box.prop(m, "out_degrees")
         elif m.source == "MULTI":
             col = box.column()
             col.prop(m, "combine")
+            if m.combine == "EXPR":
+                col.prop(m, "combine_expr", text="")
+                err = _expr_error(m.combine_expr)
+                if err:
+                    col.label(text=err, icon="ERROR")
+            col.prop(m, "out_degrees")
             _bank_pick(col, m)
             col.prop(s, "auto_name")
             split = box.split(factor=0.5, align=True)
@@ -1330,6 +1550,29 @@ class JOYDRIVER_PT_drivers(Panel):
         row = box.row()
         row.label(text="Path: " + _driver_path(m.name))
         row.operator("joydriver.copy_path", text="", icon="COPYDOWN")
+
+
+class JOYDRIVER_MT_mapping_add(Menu):
+    bl_idname = "JOYDRIVER_MT_mapping_add"
+    bl_label = "Add Mapping"
+
+    def draw(self, context):
+        from .visual import _ADD_KINDS, _ADD_MENUS
+        lay = self.layout
+        lay.operator("joydriver.mapping_add", text="Empty Input").kind = ""
+        for title, icon, kinds in _ADD_MENUS:
+            lay.separator()
+            lay.label(text=title, icon=icon)
+            for k in kinds:
+                if k is None:
+                    lay.separator()
+                    continue
+                lay.operator("joydriver.mapping_add",
+                             text=_ADD_KINDS[k][0]).kind = k
+        from . import api
+        for ident, title, icon in api.menus():
+            lay.separator()
+            lay.menu(ident, text=title, icon=icon)
 
 
 class JOYDRIVER_PT_actions(Panel):

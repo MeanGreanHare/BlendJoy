@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""BlendJoy: layout elements for Number and List mappings (Advanced Mode):
+"""BlendJoy: layout nodes for Number and List mappings (Advanced Mode):
 how they are drawn, and what a click or drag on them does."""
 
 import sys
@@ -8,7 +8,7 @@ import bpy
 from bpy.props import EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator
 
-from .common import _advanced  # noqa: F401
+from .common import _advanced, _rt  # noqa: F401
 from .zoomview import zv as _zv
 
 
@@ -16,11 +16,12 @@ def _V():
     return sys.modules[__package__ + ".visual"]
 
 
-NEW_SOURCES = ("NUMBER", "LIST", "COLOR")
+NODE_SOURCES = ("LOGIC", "COMPARE", "MATH", "EXTERNAL", "FRAME", "SMOOTH")
+NEW_SOURCES = ("NUMBER", "LIST", "COLOR", "RANDOM") + NODE_SOURCES
 
 
 def widget_map(s, e):
-    """The Number, List or Color Picker mapping an element shows, else
+    """The Number, List or Color Picker mapping a node shows, else
     None."""
     if e.kind != "INPUT" or not e.mapping:
         return None
@@ -36,6 +37,45 @@ def num_text(m, digits=2):
     return "%.*f" % (max(0, min(6, int(digits))), v)
 
 
+def node_out(m):
+    """The last output of a Logic, Comparator or Math node, or None."""
+    scope = _V()._v.get("scope", "")
+    v = _rt["out"].get((scope, m.name))
+    if v is not None and getattr(m, "out_degrees", False) and m.source in (
+            "LOGIC", "COMPARE", "MATH", "FRAME", "SMOOTH", "EXTERNAL"):
+        v = v / (3.141592653589793 / 180.0)     # shown as it was made
+    return v
+
+
+def node_text(m, digits=2):
+    v = node_out(m)
+    if m.source == "EXTERNAL":
+        from . import external
+        t = external.text(m)
+        if t is not None:
+            return t
+    if m.source == "FRAME":
+        return "--" if v is None else "%d" % round(v)
+    if m.source in ("LOGIC", "COMPARE"):
+        return "--" if v is None else ("ON" if v > 0.5 else "OFF")
+    return "--" if v is None else "%.*f" % (max(0, min(6, int(digits))), v)
+
+
+def node_symbol(m):
+    from . import nodes
+    if m.source == "EXTERNAL":
+        return getattr(m, "ext_symbol", "") or "+"
+    if m.source == "FRAME":
+        return "#"
+    if m.source == "SMOOTH":
+        return "~"
+    if m.source == "LOGIC":
+        return m.nd_op
+    if m.source == "COMPARE":
+        return nodes.SYMBOL[m.nd_cmp]
+    return "\u0192" if m.nd_expr_on else nodes.SYMBOL[m.nd_math]
+
+
 def list_text(m):
     n = len(m.lst_items)
     if not n:
@@ -49,7 +89,7 @@ def arrow_width(e):
 
 
 def num_part(e, px, py):
-    """Which part of a Number element the point (element frame) is over:
+    """Which part of a Number node the point (node frame) is over:
     "LEFT" and "RIGHT" are the arrows, "MID" the value."""
     a = arrow_width(e)
     if px < e.x + a:
@@ -76,11 +116,12 @@ def num_drag_value(m, start, dx):
 
 # ---- drawing ----------------------------------------------------------
 
-edit = {"on": False, "map": "", "buf": "", "cur": 0, "fresh": False}
+edit = {"on": False, "map": "", "buf": "", "cur": 0, "fresh": False,
+        "attr": "num_value"}
 
 
 def rrect(x, y, w, h, r, n=4):
-    """The outline of a rounded rectangle, in the element's own frame."""
+    """The outline of a rounded rectangle, in the node's own frame."""
     import math
     r = max(0.0, min(r, w * 0.5, h * 0.5))
     pts = []
@@ -113,7 +154,7 @@ def _cell(reg, x, y, w, h, r, left, color):
 
 
 def text_lines(e, m):
-    """What the element writes, top to bottom: the label (when shown), the
+    """What the node writes, top to bottom: the label (when shown), the
     value or the chosen entry, and for a List the value beneath it when Show
     Value is on. Each is (kind, text)."""
     out = []
@@ -121,6 +162,13 @@ def text_lines(e, m):
         out.append(("LABEL", e.name))
     if m.source == "NUMBER":
         out.append(("VALUE", num_text(m, e.value_digits)))
+    elif m.source == "RANDOM":
+        out.append(("ENTRY", "%d" % m.rnd_value))
+    elif m.source in NODE_SOURCES:
+        out.append(("ENTRY", node_text(m, e.value_digits)))
+        if (getattr(e, "show_expr", False) and m.source == "MATH"
+                and m.nd_expr_on):
+            out.append(("EXPR", m.nd_expr))
     else:
         out.append(("ENTRY", list_text(m)))
         if e.show_value and len(m.lst_items):
@@ -138,7 +186,7 @@ def _stack(V, e, m, lines, fx0, fx1, ey, eh, reg, k, center):
     editing = edit["on"] and edit["map"] == m.name
     texts = []
     for kind, txt in lines:
-        if kind == "VALUE" and editing:
+        if kind == "VALUE" and editing and edit["attr"] == "num_value":
             txt = edit["buf"] or " "
         texts.append(txt)
     if getattr(e, "fit_text", False):
@@ -151,7 +199,8 @@ def _stack(V, e, m, lines, fx0, fx1, ey, eh, reg, k, center):
         size = V._FONT
     step = eh / n
     colors = {"LABEL": (0.72, 0.72, 0.78, k), "VALUE": (0.95, 0.95, 0.6, k),
-              "ENTRY": (0.95, 0.95, 0.6, k), "NUM": (0.8, 0.8, 0.5, k)}
+              "ENTRY": (0.95, 0.95, 0.6, k), "NUM": (0.8, 0.8, 0.5, k),
+              "EXPR": (0.7, 0.85, 1.0, k)}
     for i, ((kind, _t), txt) in enumerate(zip(lines, texts)):
         cy = ey + eh - step * (i + 0.5)
         col = colors[kind]
@@ -163,11 +212,51 @@ def _stack(V, e, m, lines, fx0, fx1, ey, eh, reg, k, center):
             px, py = reg(fx0 + 8.0, cy)
             V._text_mid_left(px, py, txt, col, size)
             left = px
-        if kind == "VALUE" and editing:
+        if kind == "VALUE" and editing and edit["attr"] == "num_value":
             cx_ = left + _w(blf, txt[:edit["cur"]] if edit["buf"] else "",
                             size)
             hh = size * 0.7
             V._quad(cx_, py - hh, cx_ + 1.5, py + hh, (1.0, 1.0, 1.0, k))
+
+
+_RND_BAND = 0.36        # the lower part of a Random node: Min and Max
+
+
+def _range_cells(V, m, reg, ex, fx1, by, ey, mx_, k):
+    """"Min 1" and "Max 6" in the lower band of a Random node, the one
+    being typed showing its text."""
+    import blf
+    editing = edit["on"] and edit["map"] == m.name
+    cells = (("rnd_min", "Min", ex, mx_), ("rnd_max", "Max", mx_, fx1))
+    texts = []
+    for attr, lab, x0, x1 in cells:
+        if editing and edit["attr"] == attr:
+            texts.append(edit["buf"] or " ")
+        else:
+            texts.append("%s %d" % (lab, getattr(m, attr)))
+    sx0, sy0 = reg(ex, ey)
+    sx1, sy1 = reg(mx_, by)
+    size = min(V._FONT, V._fit_line(max(texts, key=len),
+                                    abs(sx1 - sx0) - 6.0, abs(sy1 - sy0),
+                                    1, True))
+    for (attr, lab, x0, x1), txt in zip(cells, texts):
+        px, py = reg((x0 + x1) * 0.5, (ey + by) * 0.5)
+        V._text_mid(px, py, txt, (0.8, 0.8, 0.5, k), size)
+        if editing and edit["attr"] == attr:
+            cx_ = px - _w(blf, txt, size) * 0.5 + _w(
+                blf, txt[:edit["cur"]] if edit["buf"] else "", size)
+            hh = size * 0.7
+            V._quad(cx_, py - hh, cx_ + 1.5, py + hh, (1.0, 1.0, 1.0, k))
+
+
+def rnd_part(e, px, py):
+    """"MIN" or "MAX" when the point (node frame) is over that cell of a
+    Random node, else "ROLL"."""
+    if py - e.y > e.h * _RND_BAND:
+        return "ROLL"
+    a = min(e.h, e.w * 0.3)
+    return "MIN" if px < e.x + (e.w - a) * 0.5 else \
+        ("MAX" if px < e.x + e.w - a else "ROLL")
 
 
 def _w(blf, txt, size):
@@ -219,6 +308,48 @@ def draw(sc, s, e, m, reg, k):
                 reg(ex + ew - a * 0.62, mid_y - q),
                 reg(ex + ew - a * 0.32, mid_y)], arrow)
         _stack(V, e, m, lines, fx0, fx1, ey, eh, reg, k, True)
+    elif m.source in NODE_SOURCES:
+        a = min(eh, ew * 0.3)
+        fx1 = ex + ew - a
+        _cell(reg, fx1, iy, a - pad, ih, ir, False, (*cell, k))
+        _rect(reg, fx1 - 0.5, iy, fx1 + 0.5, iy + ih, sep)
+        dcx = ex + ew - a * 0.5
+        v = node_out(m)
+        sym = node_symbol(m)
+        if m.source in ("MATH", "EXTERNAL", "FRAME", "SMOOTH"):
+            px, py = reg(dcx, mid_y)
+            V._text_mid(px, py, sym, (0.95, 0.95, 0.6, k),
+                        max(8.0, min(V._FONT * 1.4, a * 0.5)))
+        else:
+            from . import colorview
+            on = v is not None and v > 0.5
+            lamp = (0.35, 0.85, 0.4, k) if on else (0.3, 0.3, 0.33, k)
+            colorview._poly_dot(reg, V, dcx, mid_y + ih * 0.1,
+                                min(a, ih) * 0.2, lamp)
+            px, py = reg(dcx, mid_y - ih * 0.28)
+            V._text_mid(px, py, sym, (0.8, 0.8, 0.85, k),
+                        max(6.0, min(V._FONT * 0.8, a * 0.28)))
+        _stack(V, e, m, lines, ex, fx1, ey, eh, reg, k, True)
+    elif m.source == "RANDOM":
+        a = min(eh, ew * 0.3)
+        fx1 = ex + ew - a
+        _cell(reg, fx1, iy, a - pad, ih, ir, False, (*cell, k))
+        _rect(reg, fx1 - 0.5, iy, fx1 + 0.5, iy + ih, sep)
+        from . import colorview
+        dcx, dcy = ex + ew - a * 0.5, mid_y         # a die: five pips
+        side = min(a - pad, ih) * 0.62
+        _poly(reg, rrect(dcx - side * 0.5, dcy - side * 0.5, side, side,
+                         side * 0.2), arrow)
+        pr = side * 0.09
+        for ox, oy in ((-1, -1), (1, -1), (0, 0), (-1, 1), (1, 1)):
+            colorview._poly_dot(reg, V, dcx + ox * side * 0.25,
+                                dcy + oy * side * 0.25, pr, (*fill, k))
+        by = ey + eh * _RND_BAND                   # Min | Max under the roll
+        _stack(V, e, m, lines, ex, fx1, by, ey + eh - by, reg, k, True)
+        _rect(reg, ex + 4.0, by - 0.5, fx1 - 4.0, by + 0.5, sep)
+        mx_ = (ex + fx1) * 0.5
+        _rect(reg, mx_ - 0.5, iy + 3.0, mx_ + 0.5, by - 2.0, sep)
+        _range_cells(V, m, reg, ex, fx1, by, ey, mx_, k)
     else:
         a = min(eh, ew * 0.25)
         fx1 = ex + ew - a
@@ -233,7 +364,7 @@ def draw(sc, s, e, m, reg, k):
 # ---- clicking ---------------------------------------------------------
 
 def begin(op, context, event, sc, s, i, m, px, py):
-    """A click on a Number or List element of a locked layout (or with Alt).
+    """A click on a Number or List node of a locked layout (or with Alt).
     Returns the operator's result."""
     e = s.vis_elems[i]
     if m.source == "COLOR":
@@ -242,6 +373,24 @@ def begin(op, context, event, sc, s, i, m, px, py):
     if m.source == "LIST":
         pick_menu(context, m)
         return {"FINISHED"}
+    if m.source in NODE_SOURCES:
+        return {"FINISHED"}
+    if m.source == "RANDOM":
+        part = rnd_part(e, px, py)
+        if part == "ROLL":
+            if m.rnd_click:
+                _rt["rnd_hit"].add((sc.name, m.name))
+            context.area.tag_redraw()
+            return {"FINISHED"}
+        op._mode = "NUMDRAG"                # drag, or click to type
+        op._idx = i
+        op._nm = m.name
+        op._attr = "rnd_min" if part == "MIN" else "rnd_max"
+        op._n0 = getattr(m, op._attr)
+        op._x0 = event.mouse_region_x
+        op._moved = False
+        context.window_manager.modal_handler_add(op)
+        return {"RUNNING_MODAL"}
     part = num_part(e, px, py)
     if part == "LEFT":
         num_step(m, -1)
@@ -251,6 +400,7 @@ def begin(op, context, event, sc, s, i, m, px, py):
         op._mode = "NUMDRAG"
         op._idx = i
         op._nm = m.name
+        op._attr = "num_value"
         op._n0 = m.num_value
         op._x0 = event.mouse_region_x
         op._moved = False
@@ -272,7 +422,8 @@ def parse_number(text):
 
 
 def _end_edit(context):
-    edit.update(on=False, map="", buf="", cur=0, fresh=False)
+    edit.update(on=False, map="", buf="", cur=0, fresh=False,
+                attr="num_value")
     if context.area is not None:
         context.area.tag_redraw()
 
@@ -280,7 +431,8 @@ def _end_edit(context):
 def _commit(m):
     v = parse_number(edit["buf"])
     if v is not None:
-        m.num_value = v
+        a = edit.get("attr", "num_value")
+        setattr(m, a, int(round(v)) if a.startswith("rnd_") else v)
 
 
 def num_modal(op, context, event):
@@ -295,8 +447,9 @@ def num_modal(op, context, event):
         return {"CANCELLED"}
     if op._mode == "NUMEDIT":
         return _edit_modal(op, context, event, s, m)
+    attr = getattr(op, "_attr", "num_value")
     if event.type in {"ESC", "RIGHTMOUSE"}:
-        m.num_value = op._n0
+        setattr(m, attr, op._n0)
         context.area.tag_redraw()
         return {"CANCELLED"}
     if event.type == "MOUSEMOVE":
@@ -304,15 +457,20 @@ def num_modal(op, context, event):
         if abs(dx) > 3:
             op._moved = True
         if op._moved:
-            m.num_value = num_drag_value(m, op._n0, dx)
+            if attr == "num_value":
+                m.num_value = num_drag_value(m, op._n0, dx)
+            else:                           # a Random limit: whole numbers
+                setattr(m, attr, int(round(op._n0 + dx / 10.0)))
             context.area.tag_redraw()
     elif event.type == "LEFTMOUSE" and event.value == "RELEASE":
         if op._moved:
             return {"FINISHED"}
         # a plain click: type the number right in the element
         e = s.vis_elems[op._idx]
-        buf = num_text(m, e.value_digits)
-        edit.update(on=True, map=m.name, buf=buf, cur=len(buf), fresh=True)
+        buf = (num_text(m, e.value_digits) if attr == "num_value"
+               else "%d" % getattr(m, attr))
+        edit.update(on=True, map=m.name, buf=buf, cur=len(buf), fresh=True,
+                    attr=attr)
         op._mode = "NUMEDIT"
         context.area.tag_redraw()
     return {"RUNNING_MODAL"}

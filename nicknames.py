@@ -163,7 +163,7 @@ def _apply_auto_name(sc, m):
     handling, which keeps names unique and re-points its drivers."""
     s = sc.joydriver
     if not s.auto_name or m.source in ("WAVE", "ANIM", "BUTTON_SET", "TRANSFORM",
-                                         "COLOR", "NUMBER", "LIST"):
+                                         "COLOR", "NUMBER", "LIST", "RANDOM", "LOGIC", "COMPARE", "MATH", "EXTERNAL", "FRAME", "SMOOTH"):
         return False
     new = _auto_name(_dev(sc), m)
     if new and new != m.name:

@@ -375,8 +375,14 @@ def _read_raw(source, device, index):
         return clicked if clicked else None
 
 
-def _combine(op, a, b, clamp=True):
-    if op == "ADD":
+def _combine(op, a, b, clamp=True, expr=""):
+    if op == "EXPR":
+        from . import nodes
+        try:
+            v = nodes.evaluate(expr or "A", ["A", "B"], [a, b])
+        except nodes.ExprError:
+            v = 0.0
+    elif op == "ADD":
         v = a + b
     elif op == "SUBTRACT":
         v = a - b
@@ -412,7 +418,8 @@ def _read(m):
     b = _read_raw(m.src2, m.device2, m.index2)
     if b is None:
         return None
-    return _combine(m.combine, a, b), _eff_source(m) != "BUTTON"
+    return (_combine(m.combine, a, b, expr=getattr(m, "combine_expr", "")),
+            _eff_source(m) != "BUTTON")
 
 
 def _detect_button(key):
