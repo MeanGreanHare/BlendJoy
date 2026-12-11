@@ -11,7 +11,7 @@ picks it up again.
 import json
 import os
 
-from .common import _rt
+from .common import _dev, _rt
 from .profiles import _joy_info, _profile_dir
 
 _FILE = "nicknames.json"
@@ -118,6 +118,8 @@ def _one_label(s, dev, kind, n, fmt, with_device=True):
     tag = _KIND_TAG.get(kind, "")
     if kind == "WAVE":
         return "Wave"
+    if kind == "ANIM":
+        return "Anim"
     j = _rt["joys"].get(dev)
     if hasattr(j, "input_label") and kind in ("AXIS", "BUTTON"):
         try:
@@ -140,7 +142,7 @@ def _auto_name(s, m):
     if m.source == "MULTI":
         parts = [(m.sub_a.device, m.sub_a.source, m.sub_a.index),
                  (m.sub_b.device, m.sub_b.source, m.sub_b.index)]
-    elif m.source == "BUTTON_PAIR":
+    elif m.source in ("BUTTON_PAIR", "ENCODER"):
         parts = [(m.device, "BUTTON", m.index),
                  (m.device2, "BUTTON", m.index2)]
     else:
@@ -160,9 +162,10 @@ def _apply_auto_name(sc, m):
     on. Waves keep their names. Renaming goes through the mapping's name
     handling, which keeps names unique and re-points its drivers."""
     s = sc.joydriver
-    if not s.auto_name or m.source == "WAVE":
+    if not s.auto_name or m.source in ("WAVE", "ANIM", "BUTTON_SET", "TRANSFORM",
+                                         "COLOR", "NUMBER", "LIST", "RANDOM", "LOGIC", "COMPARE", "MATH", "EXTERNAL", "FRAME", "SMOOTH"):
         return False
-    new = _auto_name(s, m)
+    new = _auto_name(_dev(sc), m)
     if new and new != m.name:
         m.name = new
         return True

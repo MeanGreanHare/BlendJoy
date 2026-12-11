@@ -40,6 +40,18 @@ def _migrate_wave_gate():
             pass
 
 
+def _migrate_wave_toggle(s):
+    """New wave generators start in Toggle mode. A wave made before that
+    which never had its Run setting chosen kept the old default, Always:
+    write it down so it keeps running as it did."""
+    if s.wave_toggle_mig:
+        return
+    s.wave_toggle_mig = True
+    for m in s.mappings:
+        if m.source == "WAVE" and "wave_gate" not in m.keys():
+            m.wave_gate = "ALWAYS"
+
+
 def _migrate_step_limit(s):
     """Increment used its own Limit; it now counts between Output Min and
     Max. Turn an older input's Limit into the same range, once. Inputs
@@ -82,6 +94,22 @@ def _migrate_limits(s):
                 pass
 
 
+def _migrate_number_limits(s):
+    """0.20 had one Limit Range switch for a Number; each end now has its
+    own lock. A Number that was limited keeps both limits."""
+    if s.num_mig:
+        return
+    s.num_mig = True
+    for m in s.mappings:
+        try:
+            if m.source == "NUMBER" and m.get("num_limit"):
+                m.num_uncap_min = m.num_uncap_max = False
+            if "num_limit" in m.keys():
+                del m["num_limit"]
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _migrate_curves(s):
     """A curved line used to have one Curve value; it now has handles. The
     new handle sits where the old curve was in the middle."""
@@ -98,8 +126,8 @@ def _migrate_curves(s):
 
 
 def _migrate_elem_banks(s):
-    """Elements used to follow their mapping's bank by dimming; they now have
-    a bank of their own. Input elements start in their mapping's bank, the
+    """Nodes used to follow their mapping's bank by dimming; they now have
+    a bank of their own. Input nodes start in their mapping's bank, the
     rest in All."""
     if s.elem_bank_mig:
         return

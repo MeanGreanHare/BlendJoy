@@ -5,7 +5,7 @@ import re
 
 import bpy
 
-from .common import _carrier, _driver_path, _mute_for, _rt
+from .common import _set_any, _carrier, _config_muted, _driver_path, _mute_for, _rt
 
 
 # --------------------------------------------------------------------------
@@ -17,13 +17,16 @@ def _new_mapping(settings, base="Input"):
     m.name = base or "Input"
     m.prev_name = m.name
     for inp in (m, m.sub_a, m.sub_b):
+        inp.device = inp.index = 0  # no input yet: Learn or set it
         inp.step_mig = True         # new inputs use Output Min/Max, not Limit
         inp.rest_mig = True         # and have an Output Rest of their own
+    m.device2 = m.index2 = 0
     settings.active_index = len(settings.mappings) - 1
     return m
 
 
-_SKIP_COPY = {"rna_type", "name", "prev_name", "learning", "learning2", "bank_pick"}
+_SKIP_COPY = {"rna_type", "name", "prev_name", "learning", "learning2", "bank_pick",
+              "set_learn"}
 
 
 def _copy_props(src, dst):
@@ -38,9 +41,85 @@ def _copy_props(src, dst):
             if sub is not None and getattr(dst, pid, None) is not None:
                 _copy_props(sub, getattr(dst, pid))
         elif p.type == "COLLECTION":
-            continue
+            if pid == "bset":
+                dst.bset.clear()
+                for b in src.bset:
+                    _copy_deep(b, dst.bset.add())
         else:
-            setattr(dst, pid, getattr(src, pid))
+            _set_any(dst, pid, getattr(src, pid))
+
+
+_SKIP_DEEP = {"rna_type", "learning", "learning2"}
+
+
+def _copy_deep(src, dst):
+    """Copy a property group onto another including its lists (and theirs).
+    Lists go first, so a count property finds its items already there."""
+    props = [p for p in src.bl_rna.properties
+             if p.identifier not in _SKIP_DEEP and not p.is_readonly]
+    for p in props:
+        if p.type == "COLLECTION":
+            items = getattr(dst, p.identifier)
+            items.clear()
+            for it in getattr(src, p.identifier):
+                _copy_deep(it, items.add())
+    for p in props:
+        pid = p.identifier
+        if p.type == "COLLECTION":
+            continue
+        if p.type == "POINTER":
+            sub = getattr(src, pid, None)
+            if sub is not None and getattr(sub, "id_data", None) is sub:
+                setattr(dst, pid, sub)          # an Action or Object
+            elif sub is not None and getattr(dst, pid, None) is not None:
+                _copy_deep(sub, getattr(dst, pid))
+            elif sub is None and not p.is_readonly:
+                setattr(dst, pid, None)
+        else:
+            _set_any(dst, pid, getattr(src, pid))
+
+
+# Settings of a configuration that "Copy Configuration" carries over. The
+# device-level ones (devices, rate, MIDI, nicknames, profiles) and the
+# carrier stay with the target.
+_CFG_LISTS = ("bank_switches", "bank_info", "actions", "vis_tabs", "vis_elems")
+_CFG_VALUES = (
+    "bank_count", "active_bank", "bank_all_label", "bank_all_icon",
+    "bank_all_lock", "muted_banks", "mute_inactive_banks", "pickup",
+    "active_index", "idx_base", "auto_name", "vis_flt_images", "vis_flt_text",
+    "vis_flt_drawings", "vis_flt_banks", "vis_flt_virtual", "vis_next_eid", "vis_active_tab",
+    "vis_active_elem", "vis_next_uid", "vis_follow_bank", "vis_snap",
+    "vis_grid", "vis_pic_fix", "vis_show_banks", "vis_label_pos",
+    "vis_tab_height", "vis_tab_font", "vis_bank_height", "vis_bank_font",
+    "curve_mig", "elem_bank_mig")
+
+
+def _copy_config(src, dst, with_view=True):
+    """Replace the configuration in settings `dst` by a copy of the one in
+    `src`: mappings, banks, bank switches, actions and (optionally) the
+    controller view. Returns the number of mappings copied."""
+    dst.mappings.clear()
+    for m in src.mappings:
+        new = _new_mapping(dst, m.name)
+        _copy_props(m, new)
+        _copy_props(m, new)         # again: a changed source resets the range
+        new.name = m.name
+        new.prev_name = m.name
+        from .common import _eff_source
+        new.prev_source = _eff_source(new)
+    lists = _CFG_LISTS if with_view else ("bank_switches", "bank_info",
+                                          "actions")
+    for pid in lists:
+        items = getattr(dst, pid)
+        items.clear()
+        for it in getattr(src, pid):
+            _copy_deep(it, items.add())
+    for pid in _CFG_VALUES:
+        if not with_view and pid.startswith("vis_"):
+            continue
+        if hasattr(src, pid):
+            _set_any(dst, pid, getattr(src, pid))
+    return len(src.mappings)
 
 
 def _duplicate_mapping(settings, src, bank=None):
@@ -107,7 +186,7 @@ def _add_driver(idb, path, prop, scene, mapping_name, index=-1):
     is_array = getattr(prop, "array_length", 0) > 0
     single = is_array and index >= 0
 
-    carrier = _carrier()
+    carrier = _carrier(scene)
     if mapping_name not in carrier:
         carrier[mapping_name] = _rt["out"].get((scene.name, mapping_name), 0.0)
 
@@ -130,8 +209,9 @@ def _add_driver(idb, path, prop, scene, mapping_name, index=-1):
 
     for fc in fcurves:
         m = scene.joydriver.mappings.get(mapping_name)
-        fc.mute = (_mute_for(scene.joydriver, m) if m is not None
-                   else scene.joydriver.drivers_muted)
+        fc.mute = _config_muted(scene) or (
+            _mute_for(scene.joydriver, m) if m is not None
+            else scene.joydriver.drivers_muted)
         for mod in list(fc.modifiers):
             fc.modifiers.remove(mod)
         drv = fc.driver

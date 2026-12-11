@@ -2,15 +2,17 @@
 """BlendJoy: bank switching."""
 
 from .drivers import _duplicate_mapping
-from .common import (_BANK_COLORS, MAX_BANKS, _eff_source, _redraw_ui, _rt,
+from .common import (_advanced, _BANK_COLORS, MAX_BANKS, _eff_source, _redraw_ui, _rt,
                      _zero)
-from .devices import _detect_button
+from .devices import _detect_button, _virt_down
 from .keying import _apply_mutes
 
 
 def _set_bank(sc, new):
     """Make `new` the active bank for scene `sc`."""
     s = sc.joydriver
+    if not _advanced():
+        new = 0                                 # simple mode: Bank 0 only
     new = max(0, min(max(1, s.bank_count), int(new)))   # 0 is All
     if new == s.active_bank:
         return
@@ -27,6 +29,17 @@ def _set_bank(sc, new):
     _redraw_ui()
 
 
+def _virt_switch_down(sc, sw):
+    """True while the virtual button (or Button Set button) a bank switch
+    names is held down by a click in the controller view."""
+    m = sc.joydriver.mappings.get(sw.virtual)
+    if m is None or not getattr(m, "virtual", False):
+        return False
+    name = (sw.virtual if m.source != "BUTTON_SET"
+            else "%s#%d" % (sw.virtual, sw.virtual_cell))
+    return _rt["virt_map"].get((sc.name, name), 0) > 0
+
+
 def _process_switches(sc):
     """React to presses of the bank-switch buttons."""
     s = sc.joydriver
@@ -35,13 +48,17 @@ def _process_switches(sc):
         if sw.learning:
             continue
         key = (sc.name, i)
-        j = _rt["joys"].get(sw.device)
-        if j is None:
-            continue
-        try:
-            down = bool(j.get_button(_zero(sw.button)))
-        except Exception:  # noqa: BLE001
-            continue
+        if sw.virtual:
+            down = _virt_switch_down(sc, sw)
+        else:
+            j = _rt["joys"].get(sw.device)
+            v_down = _virt_down(sw.device, sw.button)
+            if j is None and not v_down:
+                continue
+            try:
+                down = v_down or bool(j.get_button(_zero(sw.button)))
+            except Exception:  # noqa: BLE001
+                continue
         was = _rt["sw_last"].get(key, False)
         _rt["sw_last"][key] = down
         if down == was:
@@ -73,7 +90,7 @@ def _learn_switch(sw, key, scene_name, idx):
 
 
 def _ensure_banks(scenes):
-    """Give each scene a name/colour entry for every possible bank. Done
+    """Give each scene a name/color entry for every possible bank. Done
     from the poll timer, because drawing code may not add data."""
     for sc in scenes:
         try:
@@ -89,7 +106,7 @@ def _ensure_banks(scenes):
 
 
 def _duplicate_bank(s, n):
-    """Copy bank `n` (its name, colour and every mapping that belongs to it)
+    """Copy bank `n` (its name, color and every mapping that belongs to it)
     into a new bank at the end. Returns (new bank number, mappings copied),
     or (0, 0) when every bank is in use."""
     if s.bank_count >= MAX_BANKS:

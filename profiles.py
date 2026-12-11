@@ -9,7 +9,7 @@ import time
 
 import bpy
 
-from .common import _pad_items, _redraw_ui, _rt
+from .common import _pad_items, _redraw_ui, _rt, _scope, _set_any
 from .drivers import _new_mapping
 
 
@@ -17,10 +17,14 @@ from .drivers import _new_mapping
 # Controller profiles (JSON files in the user's extension data folder)
 # --------------------------------------------------------------------------
 
-_ACTION_FIELDS = ("kind", "input", "index", "frames", "advance", "repeat",
+_ACTION_FIELDS = ("kind", "input", "alias", "index", "frames", "advance", "repeat",
                   "mute_target", "mute_bank", "mute_mapping",
                   "rec_enabled", "long_time", "rec_min_change",
-                  "rec_interval")
+                  "rec_interval", "virtual", "virtual_cell", "scrub_mapping",
+                  "scrub_frames", "scrub_speed", "scrub_wrap", "camera_mode",
+                  "camera_object", "camera_select", "camera_view",
+                  "camera_marker", "jump_name", "jump_timecode", "jump_reverse",
+                  "jump_wrap", "banks_off", "device2", "index2")
 
 # adv_input .. combine come right after "index" so their update callbacks
 # settle before the saved output range is applied.
@@ -31,7 +35,19 @@ _PROFILE_FIELDS = ("name", "icon_path", "source", "index", "adv_input", "src2", 
                    "transition", "rise_time", "fall_time", "ramp_curve",
                    "wave_shape", "wave_freq", "wave_amp", "wave_phase",
                    "wave_duty", "wave_gate", "wave_stop", "wave_freq_src",
-                   "wave_amp_src")
+                   "wave_amp_src", "set_mode",
+                   "anim_gate", "anim_loop", "anim_stop", "anim_end",
+                   "anim_speed", "anim_speed_src", "anim_custom_range",
+                   "anim_start", "anim_end_frame", "anim_slot",
+                   "num_min", "num_max", "num_uncap_min", "num_uncap_max", "num_int",
+                   "num_default", "num_step",
+                   "num_drag", "num_speed", "num_ctrl", "num_value",
+                   "lst_wrap", "lst_ctrl", "lst_index",
+                   "rnd_value", "rnd_min", "rnd_max", "rnd_repeat",
+                   "rnd_click", "rnd_ctrl", "rnd_map",
+                   "col_model", "col_cur", "col_1", "col_2", "col_3",
+                   "col_alpha", "col_use_alpha", "col_step", "col_speed",
+                   "col_ctrl", "col_eye", "col_eye_hold")
 
 
 # The settings of one input (a Multi-Source mapping stores two of these).
@@ -58,7 +74,7 @@ def _apply_sub(sub, d, idx):
     for f in _INPUT_FIELDS:
         if f in d:
             try:
-                setattr(sub, f, d[f])
+                _set_any(sub, f, d[f])
             except (TypeError, ValueError):
                 pass
     if d.get("device_here", True):
@@ -71,16 +87,56 @@ def _apply_sub(sub, d, idx):
     sub.learning = False
 
 
+_TAGS = ("SX", "SY", "PX", "PY", "HX", "HY", "R")
+
+
+_CC_NAMES = ("cc1", "cc2", "cc3", "cca")
+
+
+def _tchan(m, tag):
+    return getattr(m, "t_" + tag.lower())
+
+
+def _tchan_dict(ch, idx):
+    d = _sub_dict(ch, idx)
+    d.update(virtual=bool(ch.virtual), device2=ch.device2,
+             index2=ch.index2, device2_same=ch.device2 == ch.device)
+    return d
+
+
 def _belongs_to(m, idx):
     """Whether mapping m belongs in controller idx's profile. A wave
     generator belongs to a controller only if a button of it gates the wave;
     a Multi-Source mapping if either of its inputs is on the controller."""
     if m.source == "MULTI":
         return m.sub_a.device == idx or m.sub_b.device == idx
+    if m.source == "TRANSFORM":
+        return any(not _tchan(m, t).virtual
+                   and idx in (_tchan(m, t).device, _tchan(m, t).device2)
+                   for t in _TAGS)
     if m.source == "WAVE":
         return m.wave_gate != "ALWAYS" and m.device == idx
-    if m.source == "BUTTON_PAIR":
+    if m.source == "ANIM":
+        return m.anim_gate != "ALWAYS" and m.device == idx
+    if m.source in ("LOGIC", "COMPARE", "MATH", "EXTERNAL", "FRAME", "SMOOTH"):
+        return False
+    if m.source in ("NUMBER", "LIST", "RANDOM"):
+        if not (m.num_ctrl if m.source == "NUMBER" else
+                m.lst_ctrl if m.source == "LIST" else m.rnd_ctrl):
+            return False
+        return (m.ctl.device == idx or (
+            m.ctl.source in ("BUTTON_PAIR", "ENCODER")
+            and m.ctl.device2 == idx))
+    if m.source == "COLOR":
+        if not m.col_ctrl:
+            return False
+        return any(getattr(m, c).device == idx or (
+            getattr(m, c).source in ("BUTTON_PAIR", "ENCODER")
+            and getattr(m, c).device2 == idx) for c in _CC_NAMES)
+    if m.source in ("BUTTON_PAIR", "ENCODER"):
         return idx in (m.device, m.device2)
+    if m.source == "BUTTON_SET":
+        return idx in ({b.device for b in m.bset} or {m.device})
     return m.device == idx
 
 _dev_items = []      # kept alive: Blender needs enum item lists to persist
@@ -186,10 +242,11 @@ _VE_FIELDS = ("bank", "visible", "rot", "shear", "flip_x", "flip_y",
               "x2", "y2", "bend", "thickness", "arrow", "shape_saved",
               "dash", "use_fill", "fill_opacity", "corner", "ellipse",
               "x", "y", "w", "h", "shape", "show_label",
-              "use_rest", "use_neg", "use_max", "use_min")
+              "use_pos", "use_rest", "use_neg", "use_max", "use_min",
+              "show_divider", "set_layout", "grid_by", "grid_lines")
 _VE_COLORS = ("color", "color_rest", "color_neg", "color_max", "color_min",
               "text_color", "line_color", "fill_color", "wire_color")
-_VL_FIELDS = ("image", "show", "opacity", "fade", "fit")
+_VL_FIELDS = ("image", "show", "opacity", "fade", "fit", "compare", "margin", "end_margin")
 
 
 def _collect_visual(s, idx, names):
@@ -211,10 +268,14 @@ def _collect_visual(s, idx, names):
                 d[c] = list(getattr(e, c))
             d["layers"] = [{f: getattr(l, f) for f in _VL_FIELDS}
                            for l in e.layers]
+            d["cells"] = [{"image": c.image} for c in e.cells]
             d["handles"] = [[h.u, h.v] for h in e.handles]
             d["wire_handles"] = [[h.u, h.v] for h in e.wire_handles]
             d["link"] = next((k for k, o in enumerate(elems)
                               if e.source_eid and o.eid == e.source_eid), -1)
+            d["parent"] = next((k for k, o in enumerate(elems)
+                                if e.parent_eid and o.eid == e.parent_eid),
+                               -1)
             tab["elements"].append(d)
         out.append(tab)
     return out
@@ -228,7 +289,8 @@ def _export_images(visual, root, stem):
     absdst = os.path.abspath(dst_dir)
     used, names, missing = {}, set(), 0
     layers = [ly for tab in visual for el in tab["elements"]
-              for ly in el["layers"] if ly.get("image")]
+              for ly in el["layers"] + el.get("cells", [])
+              if ly.get("image")]
     for ly in layers:            # pictures already in place keep their name
         src = os.path.abspath(bpy.path.abspath(ly["image"]))
         if os.path.dirname(src) == absdst and os.path.isfile(src):
@@ -304,7 +366,8 @@ def _apply_visual(s, tabs, root, idx):
             if not isinstance(ed, dict):
                 continue
             e = s.vis_elems.add()
-            made.append((len(s.vis_elems) - 1, ed.get("link", -1)))
+            made.append((len(s.vis_elems) - 1, ed.get("link", -1),
+                         ed.get("parent", -1)))
             e.tab = t.uid
             for f in _VE_FIELDS:
                 if f in ed:
@@ -328,6 +391,15 @@ def _apply_visual(s, tabs, root, idx):
                         setattr(e, c, tuple(ed[c]))
                     except (TypeError, ValueError):
                         pass
+            for cd in ed.get("cells", []):
+                cl = e.cells.add()
+                v = cd.get("image", "")
+                if isinstance(v, str) and v.startswith("images/"):
+                    v = os.path.join(root, *v.split("/"))
+                try:
+                    cl.image = v
+                except (TypeError, ValueError):
+                    pass
             for ld in ed.get("layers", []):
                 ly = e.layers.add()
                 for f in _VL_FIELDS:
@@ -340,13 +412,19 @@ def _apply_visual(s, tabs, root, idx):
                             setattr(ly, f, v)
                         except (TypeError, ValueError):
                             pass
-        for gi, li in made:                # connect the Value texts again
+        for gi, li, pi in made:            # connect the Value texts again
             if isinstance(li, int) and 0 <= li < len(made):
                 src = s.vis_elems[made[li][0]]
                 if not src.eid:
                     src.eid = s.vis_next_eid
                     s.vis_next_eid += 1
                 s.vis_elems[gi].source_eid = src.eid
+            if isinstance(pi, int) and 0 <= pi < len(made):
+                par = s.vis_elems[made[pi][0]]      # ... and the parents
+                if not par.eid:
+                    par.eid = s.vis_next_eid
+                    s.vis_next_eid += 1
+                s.vis_elems[gi].parent_eid = par.eid
     s.vis_active_tab = max(0, min(s.vis_active_tab, len(s.vis_tabs) - 1))
     s.vis_active_elem = -1
 
@@ -358,15 +436,29 @@ def _build_profile(s, idx, label):
     maps = [{**{f: getattr(m, f) for f in _PROFILE_FIELDS},
              "device2": m.device2, "device2_same": m.device2 == m.device,
              "sub_a": _sub_dict(m.sub_a, idx),
-             "sub_b": _sub_dict(m.sub_b, idx)}
+             "sub_b": _sub_dict(m.sub_b, idx),
+             "tch": ({t: _tchan_dict(_tchan(m, t), idx) for t in _TAGS}
+                     if m.source == "TRANSFORM" else {}),
+             "bset": [{"here": b.device == idx, "device": b.device,
+                       "index": b.index, "value": b.value}
+                      for b in m.bset],
+             "ctl": (_tchan_dict(m.ctl, idx)
+                     if m.source in ("NUMBER", "LIST", "RANDOM") else {}),
+             "cch": ({c: _tchan_dict(getattr(m, c), idx) for c in _CC_NAMES}
+                     if m.source == "COLOR" else {}),
+             "lst_items": [{"alias": it.alias, "value": it.value}
+                           for it in m.lst_items]}
             for m in s.mappings if _belongs_to(m, idx)]
     if not maps:
         return None
     switches = [{"button": sw.button, "mode": sw.mode, "target": sw.target,
-                 "alias": sw.alias}
+                 "alias": sw.alias, "virtual": sw.virtual,
+                 "virtual_cell": sw.virtual_cell}
                 for sw in s.bank_switches if sw.device == idx]
-    acts = [{f: getattr(a, f) for f in _ACTION_FIELDS}
-            for a in s.actions if a.device == idx]
+    acts = [{**{f: getattr(a, f) for f in _ACTION_FIELDS},
+             "jump_frames": [{"name": e.name, "frame": e.frame}
+                             for e in a.jump_frames]}
+            for a in s.actions if a.device == idx and a.kind != "PYTHON"]
     visual = _collect_visual(s, idx, {m["name"] for m in maps})
     data = {"version": 1, "idx_base": 1, "label": label, "controller": cname,
             "guid": guid, "mappings": maps,
@@ -544,7 +636,7 @@ def _apply_profile(s, stem, idx, preset=False):
             if f == "name" or f not in entry:
                 continue
             try:
-                setattr(m, f, entry[f])
+                _set_any(m, f, entry[f])
             except (TypeError, ValueError):
                 pass
         if m.source == "WAVE" and "wave_gate_button" in entry:
@@ -568,6 +660,64 @@ def _apply_profile(s, stem, idx, preset=False):
                     sub.step_mig = False    # older profile: Limit still to convert
                 if "rest_mig" not in entry[tag]:
                     sub.rest_mig = False    # older profile: Rest still to set
+        if isinstance(entry.get("tch"), dict) and entry["tch"]:
+            m.tr_init = True
+            for t in _TAGS:
+                d = entry["tch"].get(t)
+                if not isinstance(d, dict):
+                    continue
+                ch = _tchan(m, t)
+                ch.virtual = bool(d.get("virtual", True))
+                _apply_sub(ch, d, idx)
+                ch.device2 = idx if d.get("device2_same", True) else int(
+                    d.get("device2", 0))
+                ch.index2 = int(d.get("index2", 0))
+                ch.step_mig = ch.rest_mig = True
+        if isinstance(entry.get("ctl"), dict) and entry["ctl"]:
+            d = entry["ctl"]
+            m.ctl_init = True
+            ch = m.ctl
+            ch.virtual = bool(d.get("virtual", False))
+            _apply_sub(ch, d, idx)
+            ch.device2 = idx if d.get("device2_same", True) else int(
+                d.get("device2", 0))
+            ch.index2 = int(d.get("index2", 0))
+            ch.step_mig = ch.rest_mig = True
+        if isinstance(entry.get("cch"), dict) and entry["cch"]:
+            m.cc_init = True
+            for c in _CC_NAMES:
+                d = entry["cch"].get(c)
+                if not isinstance(d, dict):
+                    continue
+                ch = getattr(m, c)
+                ch.virtual = bool(d.get("virtual", False))
+                _apply_sub(ch, d, idx)
+                ch.device2 = idx if d.get("device2_same", True) else int(
+                    d.get("device2", 0))
+                ch.index2 = int(d.get("index2", 0))
+                ch.step_mig = ch.rest_mig = True
+        if isinstance(entry.get("lst_items"), list):
+            m.lst_items.clear()
+            for d in entry["lst_items"]:
+                try:
+                    it = m.lst_items.add()
+                    it.alias = str(d.get("alias", ""))
+                    it.value = float(d.get("value", 0.0))
+                except (TypeError, ValueError, AttributeError):
+                    pass
+            try:
+                m.lst_index = int(entry.get("lst_index", 0))
+            except (TypeError, ValueError):
+                pass
+        if isinstance(entry.get("bset"), list):
+            m.set_count = max(1, min(64, len(entry["bset"])))
+            for b, d in zip(m.bset, entry["bset"]):
+                try:
+                    b.device = idx if d.get("here", True) else int(d["device"])
+                    b.index = int(d["index"])
+                    b.value = float(d["value"])
+                except (TypeError, ValueError, KeyError):
+                    pass
         if "step_mig" not in entry:
             m.step_mig = False
         if "rest_mig" not in entry:
@@ -583,7 +733,8 @@ def _apply_profile(s, stem, idx, preset=False):
         for entry in data.get("bank_switches", []):
             sw = s.bank_switches.add()
             sw.device = idx
-            for f in ("button", "mode", "target", "alias"):
+            for f in ("button", "mode", "target", "alias", "virtual",
+                      "virtual_cell"):
                 if f in entry:
                     try:
                         setattr(sw, f, entry[f])
@@ -594,10 +745,10 @@ def _apply_profile(s, stem, idx, preset=False):
         except (TypeError, ValueError):
             pass
         _rt["sw_last"] = {k: v for k, v in _rt["sw_last"].items()
-                          if k[0] != s.id_data.name}
+                          if k[0] != _scope(s.id_data)}
     if "actions" in data:
         for k in range(len(s.actions) - 1, -1, -1):
-            if s.actions[k].device == idx:
+            if s.actions[k].device == idx and s.actions[k].kind != "PYTHON":
                 s.actions.remove(k)
         for entry in data.get("actions", []):
             if not isinstance(entry, dict):
@@ -610,6 +761,11 @@ def _apply_profile(s, stem, idx, preset=False):
                         setattr(a, f, entry[f])
                     except (TypeError, ValueError):
                         pass
+            for e in entry.get("jump_frames") or []:
+                if isinstance(e, dict) and isinstance(e.get("frame"), int):
+                    n = a.jump_frames.add()
+                    n.frame = e["frame"]
+                    n.name = str(e.get("name", ""))
         _rt["act_last"] = {}
         _rt["act_press"] = {}
         _rt["rec"] = None
